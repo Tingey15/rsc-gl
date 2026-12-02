@@ -99,7 +99,7 @@ export function AccessibilityPage() {
   return (
     <Page
       title="Accessibility"
-      lede="Canvas charts with a semantic HTML layer: keyboard navigation for every chart type, sentences written for each type, generated summaries, a data table, and the same for 3D."
+      lede="Charts with a semantic HTML layer, on every renderer: keyboard navigation for every chart type, sentences written for each type, generated summaries, a data table, and the same for 3D."
     >
       <H2>Keyboard navigation</H2>
       <p>Click the chart (or Tab to it) and use the keys below. The focused item is highlighted, its tooltip opens, and a live region announces it.</p>

@@ -21,12 +21,12 @@ const CARDS = [
 
 export function OverviewPage() {
   return (
-    <Page title="GPU-native charts for React" lede="A WebGPU and WebGL2 charting engine with a composable React API, smooth GPU animations, 3D charts, and first-class accessibility.">
+    <Page title="GPU-native charts for React" lede="A WebGPU and WebGL2 charting engine with a composable React API, smooth GPU animations, 3D charts, and first-class accessibility. 2D charts can also render through D3, as SVG or on a 2D canvas.">
       <HeroCharts />
       <div className="stats">
         <div className="stat">
-          <b>WebGPU + WebGL2</b>
-          <span>one HAL, both backends</span>
+          <b>4 renderers</b>
+          <span>WebGPU, WebGL2, D3 SVG, D3 Canvas</span>
         </div>
         <div className="stat">
           <b>2 APIs</b>
@@ -62,6 +62,10 @@ export function OverviewPage() {
           <b>Quality:</b> signed-distance-field shapes give crisp, anti-aliased bars, slices, symbols and lines at any DPR or zoom.
         </li>
         <li>
+          <b>No GPU needed for 2D:</b> the same 2D charts, interaction and accessibility also render through D3, as SVG or on a 2D canvas. See{' '}
+          <a href={withBase('/d3')}>D3 renderers</a>.
+        </li>
+        <li>
           <b>Familiar APIs:</b> declarative children (<code>&lt;Chart&gt;&lt;Bar/&gt;&lt;Axis/&gt;&lt;/Chart&gt;</code>) or props-driven components (
           <code>&lt;BarChart series=… /&gt;</code>).
         </li>
@@ -76,8 +80,12 @@ export function OverviewPage() {
 
 export function QuickstartPage() {
   return (
-    <Page title="Quickstart" lede="Install the React package and render your first GPU chart.">
+    <Page title="Quickstart" lede="Install the React package and render your first chart.">
       <H2>Install</H2>
+      <Callout kind="warning">
+        <b>Coming soon.</b> The packages are not published to npm yet, so the commands below will not work until they are. Until then, clone the
+        repository and run <code>npm install</code> and <code>npm run build</code> in it.
+      </Callout>
       <CodeBlock code={`npm install @rsc-gl/react\n# optional 3D charts\nnpm install @rsc-gl/3d`} />
       <H2>Props API</H2>
       <CodeBlock
@@ -109,16 +117,18 @@ export function Revenue() {
   <Legend isToggleable highlight />
 </Chart>`}
       />
-      <H2>Choosing backends</H2>
+      <H2>Choosing renderers</H2>
       <p>
-        By default charts use WebGPU when available and fall back to WebGL2. Wrap your app in <code>ChartsEngineProvider</code> to choose backends; pass a
-        single backend to bundle only that one.
+        By default charts use WebGPU when available and fall back to WebGL2. Wrap your app in <code>ChartsEngineProvider</code> to choose renderers, in
+        order of preference: add the D3 renderers to fall back to SVG when no GPU works, or pass one alone to pin it. See{' '}
+        <a href={withBase('/why-gpu')}>Choosing a renderer</a>.
       </p>
       <CodeBlock
-        code={`import { ChartsEngineProvider } from '@rsc-gl/react';
-import { webgl2Backend } from '@rsc-gl/gpu/webgl2';
+        code={`import { ChartsEngineProvider, DEFAULT_BACKENDS } from '@rsc-gl/react';
+import { d3SvgBackend } from '@rsc-gl/core/d3';
 
-<ChartsEngineProvider backends={[webgl2Backend]}>
+// WebGPU, then WebGL2, then D3 SVG when no GPU works.
+<ChartsEngineProvider backends={[...DEFAULT_BACKENDS, d3SvgBackend]}>
   <App />
 </ChartsEngineProvider>`}
       />
@@ -223,7 +233,7 @@ export function MigrationPage() {
         rows={[
           { name: 'renderer', type: 'removed', description: 'Always GPU. Choose backends with ChartsEngineProvider.' },
           { name: 'UNSAFE spec / config props', type: 'removed', description: 'Use the props API or custom series definitions instead of raw specs.' },
-          { name: 'onVegaViewReady', type: 'onReady', description: 'Called with the chart engine instance once it has a GPU device.' },
+          { name: 'onVegaViewReady', type: 'onReady', description: 'Called with the chart engine instance once it has a device (GPU or D3).' },
           { name: 'theme (renderer config)', type: 'colorScheme', description: 'Styling comes from colorScheme, colors and the engine theme option.' },
           { name: 'getSvg()', type: 'vector', description: 'True vector SVG (marks, axes, labels, legend).' },
           {

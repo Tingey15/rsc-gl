@@ -20,13 +20,13 @@ export function ShowcasePage() {
       <Callout>
         The animated workloads (auto-brush, fly-through, stream) run only after you press their Start button; demos pause when they scroll out of view and use
         smaller workloads on phones. For controlled, repeatable comparisons with other libraries, see the <a href={withBase('/benchmark')}>benchmark</a>; for
-        the reasoning, see <a href={withBase('/why-gpu')}>Why WebGPU + WebGL2</a>.
+        the reasoning, see <a href={withBase('/why-gpu')}>Choosing a renderer</a>.
       </Callout>
 
       <H2>Crossfilter: 1,000,000 rows, five linked charts</H2>
       <p>
         Brush a range on any chart and the other four re-aggregate every row and redraw in the same frame. Each chart ignores its own brush, so the gray part of
-        its bars is what that brush filters out. Aggregation is a single typed-array pass in JavaScript; the charts redraw on the shared GPU device.
+        its bars is what that brush filters out. Aggregation is a single typed-array pass in JavaScript; the charts redraw on the shared GPU device (or, with a D3 renderer, as SVG or on a 2D canvas).
       </p>
       <Demo title="Crossfilter.tsx" replayable={false} code={CrossfilterSrc}>
         <Crossfilter />
@@ -34,8 +34,9 @@ export function ShowcasePage() {
 
       <H2>Density map: 2,000,000 points</H2>
       <p>
-        On every pan or zoom, all points are binned again into a grid at screen resolution and the cells are drawn as GPU instances. On WebGPU the binning runs
-        in a compute shader (<code>device.compute</code>, one atomic add per point); on WebGL2 it runs in a Web Worker. Switch between the two to compare.
+        On every pan or zoom, all points are binned again into a grid at screen resolution and the cells are drawn as rectangles (GPU instances on WebGPU and WebGL2). On WebGPU the binning runs
+        in a compute shader (<code>device.compute</code>, one atomic add per point); on WebGL2 and the D3 renderers it runs in a Web Worker. On WebGPU, switch
+        between the two to compare.
         Colors are eight equal-count classes of the cell counts.
       </p>
       <Demo title="DensityMap.tsx" replayable={false} code={DensityMapSrc}>
@@ -44,8 +45,8 @@ export function ShowcasePage() {
 
       <H2>Streaming wall: 50 charts, 10 updates per second each</H2>
       <p>
-        One timer appends a sample to every chart. All charts draw through one GPU device and one frame loop, and the engine draws only when data changed, so
-        its frame rate follows the update rate rather than the display refresh rate.
+        One timer appends a sample to every chart. All charts draw through one frame loop (and, on WebGPU or WebGL2, one GPU device), and the engine draws only
+        when data changed, so its frame rate follows the update rate rather than the display refresh rate.
       </p>
       <Demo title="StreamingWall.tsx" replayable={false} code={StreamingWallSrc}>
         <StreamingWall />

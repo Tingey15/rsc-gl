@@ -119,11 +119,11 @@ export const WorkerRenderingPage = chartPage(
 
 export const HydrationPage = chartPage(
   'Server rendering & hydration',
-  'Send a real SVG chart in the server HTML, then let the GPU chart take over in place with no flash and no repeated entrance animation.',
+  'Send a real SVG chart in the server HTML, then let the live chart (GPU or D3) take over in place with no flash and no repeated entrance animation.',
   [{ title: 'HydrationDemo.tsx', code: HydrationSrc, C: HydrationDemo }],
   [
     { name: 'renderToSVGString(options, { series, width, height })', type: 'server', description: 'Renders without a DOM or GPU; the SVG carries data-rgl-ssr.' },
-    { name: 'serverSvg', type: 'string', description: 'React prop: shows the SVG until the first GPU frame, then cross-fades.' },
+    { name: 'serverSvg', type: 'string', description: 'React prop: shows the SVG until the chart draws its first frame, then cross-fades.' },
     { name: 'hydrateChart(container, options, config)', type: 'core', description: 'Framework-agnostic takeover of an SVG already in the container.' },
   ],
 );

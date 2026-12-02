@@ -26,7 +26,7 @@ import { CodeBlock } from '../components/highlight';
 
 export function AnimationPage() {
   return (
-    <Page title="Animation" lede="Every mark stores its start and end state on the GPU. The vertex shader interpolates them with one progress uniform, so a running transition uploads no buffers at all.">
+    <Page title="Animation" lede="Every mark stores its start and end state. On WebGPU and WebGL2 the vertex shader interpolates them with one progress uniform, so a running transition uploads no buffers at all; the D3 renderers interpolate them on the CPU each frame.">
       <H2>Data transitions</H2>
       <p>
         Items are matched by key across updates: existing items animate from their <em>on-screen</em> position (even mid-transition), new items enter
@@ -63,7 +63,7 @@ vec4 color = mix(a_colorFrom, a_colorTo, t);`}
 
 export function InteractionPage() {
   return (
-    <Page title="Highlighting & interaction" lede="Hover, focus and legend interactions write a single highlight uniform; fading happens in the fragment shader without re-uploading geometry.">
+    <Page title="Highlighting & interaction" lede="Hover, focus and legend interactions set one highlight state. On WebGPU and WebGL2 it is a single uniform and fading happens in the fragment shader without re-uploading geometry; the D3 renderers apply it as opacity.">
       <H2>Highlight scope</H2>
       <p>
         <code>highlightScope</code> controls what lights up (<code>item</code>, <code>series</code>) and what fades (<code>global</code>, <code>none</code>).
@@ -99,7 +99,7 @@ export function InteractionPage() {
 export function LegendTooltipPage() {
   const { scheme } = useSite();
   return (
-    <Page title="Legend & tooltip" lede="HTML legends and tooltips stay accessible, themeable and easy to customise while the marks render on the GPU.">
+    <Page title="Legend & tooltip" lede="HTML legends and tooltips stay accessible, themeable and easy to customise while the marks render on the GPU or through D3.">
       <H2>Legend</H2>
       <p>
         Click entries to toggle series (hidden series animate out, and axes rescale), and hover to highlight. Entries are buttons with{' '}
@@ -246,7 +246,7 @@ export function LocalizationPage() {
 
 export function ExportPage() {
   return (
-    <Page title="Export" lede="Composite the GPU canvas, text overlay, title and legend into PNG, JPEG or WebP, or copy to the clipboard.">
+    <Page title="Export" lede="Composite the chart (GPU canvas, D3 SVG or D3 canvas), text overlay, title and legend into PNG, JPEG or WebP, or copy to the clipboard.">
       <Demo title="ExportDemo.tsx" code={ExportDemoSrc}>
         <ExportDemo />
       </Demo>
@@ -265,7 +265,7 @@ export function ExportPage() {
 
 export function PerformancePage() {
   return (
-    <Page title="Performance" lede="One GPU device per page, one frame loop, on-demand rendering and typed-array fast paths.">
+    <Page title="Performance" lede="One frame loop, on-demand rendering and typed-array fast paths, plus one GPU device per page on WebGPU and WebGL2.">
       <div className="stats">
         <div className="stat">
           <b>1 device</b>
@@ -292,6 +292,13 @@ export function PerformancePage() {
       <Demo title="Dashboard.tsx" code={DashboardSrc}>
         <Dashboard />
       </Demo>
+      <H2>On the D3 renderers</H2>
+      <p>
+        D3 SVG and D3 Canvas use no GPU, so there is no device or context to share. Charts still share the one frame loop and draw only when something
+        changes. What grows is CPU work: moving marks are interpolated in JavaScript each frame, D3 SVG keeps one element per mark (a few thousand marks
+        per chart stay smooth), and D3 Canvas repaints its marks from cached paths (tens of thousands stay smooth). Typed-array scatter draws at most 20,000
+        points per series. See <a href={withBase('/d3')}>D3 renderers</a>.
+      </p>
       <H2>Streaming data</H2>
       <Demo title="Streaming.tsx" code={StreamingSrc}>
         <Streaming />

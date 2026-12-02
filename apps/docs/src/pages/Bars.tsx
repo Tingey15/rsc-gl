@@ -13,7 +13,7 @@ import { Callout, Demo, H2, Page, Playground, PropsTable, useSite } from '../com
 export default function BarsPage() {
   const { scheme } = useSite();
   return (
-    <Page title="Bars" lede="Bar charts compare values across categories. Every bar is an instanced GPU quad with a rounded-rectangle SDF, so thousands of bars animate at full frame rate.">
+    <Page title="Bars" lede="Bar charts compare values across categories. On WebGPU and WebGL2 every bar is an instanced quad with a rounded-rectangle SDF, so thousands of bars animate at full frame rate; the D3 renderers draw each bar as a rounded path.">
       <H2>Basics</H2>
       <p>
         Pass category labels on the band axis and one <code>data</code> array per series. Each series gets the next palette color.
@@ -85,7 +85,7 @@ ${['Product', 'Services', 'Licensing'].slice(0, v.series).map((l) => `    { data
 />`}
       />
 
-      <Callout>Toggle the legend entries, hover bars, or change knobs: every change animates from the on-screen state on the GPU.</Callout>
+      <Callout>Toggle the legend entries, hover bars, or change knobs: every change animates from the on-screen state.</Callout>
 
       <H2>API</H2>
       <PropsTable

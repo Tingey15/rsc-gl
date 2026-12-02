@@ -10,7 +10,7 @@ const south = [36, 44, 49, 61, 66, 70];
 /**
  * Server rendering + hydration. On a server you would call renderToSVGString
  * and send the SVG in the HTML; here we generate it in the browser to show
- * the handoff. The GPU chart mounts behind the SVG and replaces it without
+ * the handoff. The live chart mounts behind the SVG and replaces it without
  * re-running the entrance animation.
  */
 export default function HydrationDemo() {
@@ -43,7 +43,7 @@ export default function HydrationDemo() {
         >
           {mounted ? 'Hydrate again' : 'Hydrate'}
         </button>
-        <span style={{ fontSize: 13, color: 'var(--muted)' }}>{mounted ? timing || 'GPU chart taking over…' : 'Showing server SVG (static, no JavaScript chart yet).'}</span>
+        <span style={{ fontSize: 13, color: 'var(--muted)' }}>{mounted ? timing || 'Live chart taking over…' : 'Showing server SVG (static, no JavaScript chart yet).'}</span>
       </div>
       <div style={{ width: 640, maxWidth: '100%', height: 300, position: 'relative' }}>
         {mounted ? (
@@ -56,7 +56,7 @@ export default function HydrationDemo() {
             series={[{ data: north, label: 'North' }, { data: south, label: 'South' }]}
             onBackend={() => {
               const t0 = (window as unknown as { __hydrateT0: number }).__hydrateT0;
-              requestAnimationFrame(() => setTiming(`Interactive GPU chart ready in ${(performance.now() - t0).toFixed(0)} ms — hover the bars.`));
+              requestAnimationFrame(() => setTiming(`Interactive chart ready in ${(performance.now() - t0).toFixed(0)} ms — hover the bars.`));
             }}
           />
         ) : (

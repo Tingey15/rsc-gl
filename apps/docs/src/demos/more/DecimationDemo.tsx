@@ -38,7 +38,7 @@ export default function DecimationDemo() {
       const device = engine ? await engine.getDevice() : null;
       const r = await gpuMinMaxIndices(device, ys, BUCKETS);
       idx = r.indices;
-      if (r.backend === 'cpu') label = 'GPU (unavailable on WebGL2 → CPU fallback)';
+      if (r.backend === 'cpu') label = `GPU (unavailable ${device ? 'on WebGL2' : 'with the D3 renderers'} → CPU fallback)`;
     }
     setResult({ method: label, ms: performance.now() - t0, points: idx.length, idx });
     setBusy(false);

@@ -12,7 +12,7 @@ export const MarqueePage = chartPage(
   'Marquee zoom & selection',
   'Click and drag to select a region of a chart. By default the chart zooms into the selection; it can also keep the selection and report the data inside it. Works on bar, line, area and scatter charts, on category, time and numeric axes.',
   [
-    { title: 'MarqueeZoomDemo.tsx', code: MarqueeZoomSrc, C: MarqueeZoomDemo, text: 'Add the marquee prop to zoom. Drag across categories or dates; double-click, press Esc or use “Reset zoom” to return. Zooming animates on the GPU. When an axis also sets zoom: true, the wheel zooms and Shift+drag pans.' },
+    { title: 'MarqueeZoomDemo.tsx', code: MarqueeZoomSrc, C: MarqueeZoomDemo, text: 'Add the marquee prop to zoom. Drag across categories or dates; double-click, press Esc or use “Reset zoom” to return. Zooming animates. When an axis also sets zoom: true, the wheel zooms and Shift+drag pans.' },
     { title: 'MarqueeOverlayDemo.tsx', code: MarqueeOverlaySrc, C: MarqueeOverlayDemo, text: 'Custom overlay: useMarquee() returns the start and current positions and the selection; draw anything with ChartsSvgLayer. This one shows the values at both ends, the difference and the % change.' },
     { title: 'MarqueeSelectDemo.tsx', code: MarqueeSelectSrc, C: MarqueeSelectDemo, text: 'Data selection: with action “select” the rectangle stays and onMarqueeEnd reports the points inside it.' },
     { title: 'MarqueeModesDemo.tsx', code: MarqueeModesSrc, C: MarqueeModesDemo, text: 'Modes: rectangles zoom both axes of a scatter chart; horizontal bars select along the category axis.' },

@@ -20,12 +20,13 @@ export const SIZES = sizes as { measuredAt: string; method: string; versions: Re
 export const sizeOf = (id: string) => SIZES.entries.find((e) => e.id === id);
 
 /** Entries shown in the chart, top to bottom. */
-const CHART_IDS = ['d3-bar', 'd3-full', 'bar', 'four', 'all', 'legacy', 'legacy-ui'];
+const CHART_IDS = ['d3-bar', 'd3-full', 'bar', 'bar-d3', 'four', 'all', 'legacy', 'legacy-ui'];
 /** Short row labels, so the axis fits on a phone. */
 const SHORT: Record<string, string> = {
   'd3-bar': 'D3 bar modules',
   'd3-full': 'D3 whole',
   bar: 'RSC-GL bar',
+  'bar-d3': 'RSC-D3 bar',
   four: 'RSC-GL 4 charts',
   all: 'RSC-GL all',
   legacy: 'Legacy',
@@ -33,6 +34,7 @@ const SHORT: Record<string, string> = {
 };
 const GROUPS = [
   { key: 'rsc-gl', label: 'RSC-GL', color: '#4f6bed' },
+  { key: 'rsc-d3', label: 'RSC-D3', color: '#a656d6' },
   { key: 'd3', label: 'D3 (no chart code yet)', color: '#22a884' },
   { key: 'legacy', label: 'Legacy library', color: '#e06d3c' },
 ] as const;
@@ -44,7 +46,7 @@ export default function SizeChart() {
   const rows = CHART_IDS.map(sizeOf).filter((e): e is SizeEntry => !!e);
   return (
     <BarChart
-      height={360}
+      height={400}
       layout="horizontal"
       colorScheme={scheme}
       barLabel={(item) => (item.value === null ? null : kb(item.value))}

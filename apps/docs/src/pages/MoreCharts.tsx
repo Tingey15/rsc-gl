@@ -116,7 +116,7 @@ export const TreemapPage = chartPage('Treemap', 'Hierarchical data as nested rec
   { name: 'padding / depth / showLabels', type: 'number / number / boolean', description: 'Layout options.' },
 ]);
 
-export const SankeyPage = chartPage('Sankey', 'Flows between nodes. Ribbons are tessellated on the CPU once and grow in from their source on the GPU.', [{ title: 'SankeyDemo.tsx', code: SankeySrc, C: SankeyDemo }], [
+export const SankeyPage = chartPage('Sankey', 'Flows between nodes. Ribbons are tessellated on the CPU once and grow in from their source.', [{ title: 'SankeyDemo.tsx', code: SankeySrc, C: SankeyDemo }], [
   { name: 'links', type: '{ source, target, value, color? }[]', description: "Link color: 'source', 'target' or a color." },
   { name: 'nodes', type: '{ id, label?, color? }[]', description: 'Optional node metadata.' },
   { name: 'nodeWidth / nodePadding / align / linkOpacity', type: 'number / number / string / number', description: 'Layout options.' },

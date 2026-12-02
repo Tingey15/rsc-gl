@@ -47,7 +47,7 @@ export const HistogramPage = chartPage(
       title: 'MillionValuesDemo.tsx',
       code: MillionValuesSrc,
       C: MillionValuesDemo,
-      text: 'One million values in a Float64Array, re-binned on every slider move with a tight typed-array loop, then animated on the GPU.',
+      text: 'One million values in a Float64Array, re-binned on every slider move with a tight typed-array loop, then animated.',
     },
     {
       title: 'TwoDimensionalDemo.tsx',

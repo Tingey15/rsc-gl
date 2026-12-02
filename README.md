@@ -76,7 +76,7 @@ Workspace packages resolve to their TypeScript sources through the `@rsc-gl/sour
   lines, and SDF glyph text in 3D.
 - **Vector output.** `getSvg()` and `renderToSVGString` produce real SVG elements for every mark and label.
 - **Tree-shakeable.** Series types are registry entries, components are side-effect free, and optional plugins and
-  3D layouts load on demand. A bar-chart app ships 93.6 KB gzip up front (`npm run size`). Adding both D3 renderers to a GPU bundle costs about 6 KB more.
+  3D layouts load on demand. A bar-chart app ships 93.6 KB gzip up front (`npm run size`). Adding both D3 renderers to it costs about 7 KB more (100.4 KB): `@rsc-gl/react` always bundles its default WebGPU and WebGL2 backends, while `@rsc-gl/core` ships only the renderers you register.
 - **Off the main thread.** `startChartWorker` / `WorkerChart` render a whole chart in a Web Worker on an
   OffscreenCanvas; `renderToSVGString` + `hydrateChart` give server-rendered charts that take over without a flash.
 - **Accessible.** HTML legend and tooltip, keyboard navigation with live announcements, generated descriptions,

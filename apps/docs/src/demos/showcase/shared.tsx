@@ -54,10 +54,17 @@ export function useFrameStats(active: boolean): FrameStats | null {
   return stats;
 }
 
-/** GPU devices the engine has created on this page, and the backend in use. */
-export function gpuDevices(): { count: number; backend: string } {
-  const live = RenderEngine.all().filter((e) => e.gpu && e.size > 0);
-  return { count: live.length, backend: live[0]?.backend === 'webgpu' ? 'WebGPU' : live[0]?.backend === 'webgl2' ? 'WebGL2' : '–' };
+const RENDERER_NAMES: Record<string, string> = { webgpu: 'WebGPU', webgl2: 'WebGL2', 'd3-svg': 'D3 SVG', 'd3-canvas': 'D3 Canvas' };
+
+/**
+ * GPU devices the engine has created on this page, and the renderer in use. With a D3 renderer `count` is 0 and
+ * `vector` is true: those charts draw without a GPU device.
+ */
+export function gpuDevices(): { count: number; backend: string; vector: boolean } {
+  const used = RenderEngine.all().filter((e) => e.size > 0);
+  const live = used.filter((e) => e.gpu);
+  const b = (live[0] ?? used[0])?.backend;
+  return { count: live.length, backend: (b && RENDERER_NAMES[b]) || '–', vector: !live.length && !!b };
 }
 
 /** `gpuDevices()`, refreshed once a second. */
@@ -68,7 +75,7 @@ export function useGpuDevices() {
       () =>
         setD((old) => {
           const n = gpuDevices();
-          return n.count === old.count && n.backend === old.backend ? old : n;
+          return n.count === old.count && n.backend === old.backend && n.vector === old.vector ? old : n;
         }),
       1000,
     );

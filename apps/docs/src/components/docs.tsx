@@ -1,4 +1,6 @@
 import { isD3Backend } from '@rsc-gl/core';
+import { d3CanvasBackend, d3SvgBackend } from '@rsc-gl/core/d3';
+import { ChartsEngineProvider, DEFAULT_BACKENDS } from '@rsc-gl/react';
 import { createContext, Fragment, useContext, useEffect, useId, useState, type ReactNode } from 'react';
 import { highlight } from './highlight';
 
@@ -8,6 +10,9 @@ import { highlight } from './highlight';
 export type SiteBackend = 'auto' | 'webgpu' | 'webgl2' | 'd3-svg' | 'd3-canvas';
 
 export const isD3 = isD3Backend;
+
+/** GPU backends first (what Auto picks), then the D3 renderers (used when chosen in the header, or when no GPU works). */
+export const SITE_BACKENDS = [...DEFAULT_BACKENDS, d3SvgBackend, d3CanvasBackend];
 
 export const BACKEND_LABELS: Record<SiteBackend, string> = { auto: 'Auto', webgpu: 'WebGPU', webgl2: 'WebGL2', 'd3-svg': 'D3 SVG', 'd3-canvas': 'D3 Canvas' };
 
@@ -20,6 +25,73 @@ export interface SiteSettings {
   reportBackend(b: string): void;
   /** Set on pages whose demos need a GPU: why the D3 renderers cannot show them. */
   gpuOnly?: string;
+  /** Which renderers the current page's demos work with (pages without demos have none). */
+  support?: Support;
+}
+
+/* ------------------------------------------------------------------ renderer support */
+
+export type RendererId = 'webgpu' | 'webgl2' | 'd3-svg' | 'd3-canvas';
+export type SupportLevel = 'full' | 'partial' | 'none';
+export interface Support {
+  levels: Record<RendererId, SupportLevel>;
+  /** Short notes on what differs between renderers (shown under the line). */
+  notes?: string[];
+}
+
+const RENDERERS: RendererId[] = ['webgpu', 'webgl2', 'd3-svg', 'd3-canvas'];
+const LEVEL_TEXT: Record<SupportLevel, string> = { full: 'supported', partial: 'partly supported', none: 'not supported' };
+/** 10 px status icons (drawn, so they look the same in every font). */
+const LEVEL_ICON: Record<SupportLevel, ReactNode> = {
+  full: <path d="M1.5 5.2 4 7.6 8.5 2.6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />,
+  partial: (
+    <>
+      <circle cx="5" cy="5" r="3.9" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M5 1.1a3.9 3.9 0 0 1 0 7.8z" fill="currentColor" />
+    </>
+  ),
+  none: <path d="m2 2 6 6M8 2 2 8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />,
+};
+
+/** "Supported by" line under a page's lede: one chip per renderer, the one in use outlined. */
+function SupportLine() {
+  const { support, activeBackend, backend } = useSite();
+  const id = useId();
+  if (!support) return null;
+  // Before any chart has made a device (e.g. a demo that renders on click), go by the header choice.
+  const inUse = activeBackend ?? (backend === 'auto' ? null : backend);
+  return (
+    <div className="support">
+      <div className="support-row">
+        <span className="support-label" id={id}>
+          Supported by
+        </span>
+        <ul aria-labelledby={id}>
+          {RENDERERS.map((r) => {
+            const level = support.levels[r];
+            const active = inUse === r;
+            return (
+              <li key={r} data-level={level} data-active={active || undefined} title={`${BACKEND_LABELS[r]}: ${LEVEL_TEXT[level]}${active ? ' (in use)' : ''}`}>
+                <svg aria-hidden className="support-icon" viewBox="0 0 10 10" width="10" height="10">
+                  {LEVEL_ICON[level]}
+                </svg>
+                {BACKEND_LABELS[r]}
+                <span className="sr-only">
+                  : {LEVEL_TEXT[level]}
+                  {active ? ', in use' : ''}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      {support.notes?.map((n) => (
+        <p key={n} className="support-note">
+          {n}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 export const SiteContext = createContext<SiteSettings>(null as never);
@@ -27,7 +99,21 @@ export const useSite = () => useContext(SiteContext);
 
 /* ------------------------------------------------------------------ page structure */
 
-export function Page({ title, lede, children }: { title: string; lede?: ReactNode; children: ReactNode }) {
+export function Page({
+  title,
+  lede,
+  gpuComparison,
+  gpuComparisonDetail,
+  children,
+}: {
+  title: string;
+  lede?: ReactNode;
+  /** The page compares renderers: its RSC-GL charts stay on the GPU whatever the header says (see {@link GpuComparison}). */
+  gpuComparison?: string;
+  /** What the comparison pins, shown while a D3 renderer is chosen in the header. */
+  gpuComparisonDetail?: string;
+  children: ReactNode;
+}) {
   useEffect(() => {
     document.title = `${title} · RSC-GL Charts`;
   }, [title]);
@@ -35,8 +121,15 @@ export function Page({ title, lede, children }: { title: string; lede?: ReactNod
     <article>
       <h1>{title}</h1>
       {lede && <p className="lede">{lede}</p>}
+      <SupportLine />
       <GpuOnlyNotice />
-      {children}
+      {gpuComparison ? (
+        <GpuComparison what={gpuComparison} detail={gpuComparisonDetail}>
+          {children}
+        </GpuComparison>
+      ) : (
+        children
+      )}
     </article>
   );
 }
@@ -54,6 +147,35 @@ function GpuOnlyNotice() {
         Switch to Auto
       </button>
     </div>
+  );
+}
+
+/** Inline notice for one demo or option that the D3 renderers cannot show (shown only while a D3 renderer is chosen). */
+export function D3Unsupported({ children }: { children: ReactNode }) {
+  const { backend } = useSite();
+  if (!isD3(backend)) return null;
+  return (
+    <div className="callout" data-kind="warning" role="note">
+      <strong>D3 does not support this.</strong> {children}
+    </div>
+  );
+}
+
+/**
+ * Keeps a GPU-versus-CPU comparison on fixed renderers whatever the header says, and says so while a D3 renderer is chosen.
+ * Its RSC-GL charts use WebGPU or WebGL2 (D3 SVG only when no GPU works, like Auto); `detail` says what the comparison pins.
+ */
+export function GpuComparison({ what, detail, children }: { what: string; detail?: string; children: ReactNode }) {
+  const { backend } = useSite();
+  return (
+    <ChartsEngineProvider backends={SITE_BACKENDS}>
+      {isD3(backend) && (
+        <div className="callout" role="note">
+          The header is set to {BACKEND_LABELS[backend]}, but {what} does not follow it: {detail ?? 'its RSC-GL panel always draws with WebGPU or WebGL2'}.
+        </div>
+      )}
+      {children}
+    </ChartsEngineProvider>
   );
 }
 
@@ -183,16 +305,27 @@ export function inline(text: ReactNode): ReactNode {
   return text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
 }
 
-export function PropsTable({ rows }: { rows: PropRow[] }) {
+export function PropsTable({
+  rows,
+  label = 'Props',
+  headers = ['Name', 'Type', 'Description'],
+}: {
+  rows: PropRow[];
+  /** Accessible name of the table (the default suits a component's props). */
+  label?: string;
+  /** Column headings: name, type and description (the Default column shows only when some row has a default). */
+  headers?: [string, string, string];
+}) {
+  const hasDefault = rows.some((r) => r.default);
   return (
     // Scrolls sideways on narrow screens, so it takes focus for keyboard scrolling.
-    <table className="props" tabIndex={0} aria-label="Props">
+    <table className="props" tabIndex={0} aria-label={label}>
       <thead>
         <tr>
-          <th style={{ width: '20%' }}>Name</th>
-          <th style={{ width: '30%' }}>Type</th>
-          <th style={{ width: '14%' }}>Default</th>
-          <th>Description</th>
+          <th style={{ width: '20%' }}>{headers[0]}</th>
+          <th style={{ width: hasDefault ? '30%' : '26%' }}>{headers[1]}</th>
+          {hasDefault && <th style={{ width: '14%' }}>Default</th>}
+          <th>{headers[2]}</th>
         </tr>
       </thead>
       <tbody>
@@ -204,7 +337,7 @@ export function PropsTable({ rows }: { rows: PropRow[] }) {
             <td>
               <code>{r.type}</code>
             </td>
-            <td>{r.default ? <code>{r.default}</code> : '–'}</td>
+            {hasDefault && <td>{r.default ? <code>{r.default}</code> : '–'}</td>}
             <td>{inline(r.description)}</td>
           </tr>
         ))}

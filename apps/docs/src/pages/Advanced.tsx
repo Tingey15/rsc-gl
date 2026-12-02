@@ -34,7 +34,7 @@ import { CodeBlock } from '../components/highlight';
 
 export function MorphPage() {
   return (
-    <Page title="Chart-type morphing" lede="The same data rendered as bars, horizontal bars, a pie, a donut or radial rings. Every item is a band with the same vertex count in every layout, so switching layouts interpolates the geometry on the GPU.">
+    <Page title="Chart-type morphing" lede="The same data rendered as bars, horizontal bars, a pie, a donut or radial rings. Every item is a band with the same vertex count in every layout, so switching layouts interpolates the geometry: in the vertex shader on WebGPU and WebGL2, on the CPU with the D3 renderers.">
       <Demo title="MorphDemo.tsx" code={MorphSrc}>
         <MorphDemo />
       </Demo>

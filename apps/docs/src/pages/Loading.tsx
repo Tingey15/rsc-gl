@@ -101,8 +101,9 @@ export function LoadingPage() {
       <p>
         The loader is drawn by the chart itself, so the engine knows exactly where every ghost bar, arc, comet and wave is. When the data arrives, the next
         layout runs with the loader as its starting point. Each mark kind (rectangles, points, arcs, meshes and paths) asks the loader where it starts and,
-        optionally, a point its path bends through, so every chart type gets the hand-off without chart-specific code. Straight moves animate entirely on the
-        GPU (start and end states are uploaded once and interpolated in the vertex shader). Curved moves, and line vertices that each run on their own schedule,
+        optionally, a point its path bends through, so every chart type gets the hand-off without chart-specific code. On WebGPU and WebGL2, straight moves
+        animate entirely on the GPU (start and end states are uploaded once and interpolated in the vertex shader); the D3 renderers interpolate every move
+        on the CPU. Curved moves, and line vertices that each run on their own schedule,
         are computed per frame on the CPU for the length of the hand-off only.
       </p>
       <Callout>

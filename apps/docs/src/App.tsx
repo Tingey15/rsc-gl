@@ -1,9 +1,7 @@
 import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChartsEngineProvider, setReducedMotionPolicy, systemPrefersReducedMotion } from '@rsc-gl/react';
 import { RenderEngine } from '@rsc-gl/core';
-import { d3CanvasBackend, d3SvgBackend } from '@rsc-gl/core/d3';
-import { DEFAULT_BACKENDS } from '@rsc-gl/react';
-import { BACKEND_LABELS, isD3, SiteContext, type SiteBackend, type SiteSettings } from './components/docs';
+import { BACKEND_LABELS, isD3, SITE_BACKENDS, SiteContext, type SiteBackend, type SiteSettings } from './components/docs';
 import { ROUTES, type RouteDef } from './routes';
 import { stripBase, withBase } from './base';
 
@@ -175,7 +173,7 @@ export function App() {
 
   const route = ROUTES.find((r) => r.path === path) ?? ROUTES.find((r) => r.path === '/')!;
   const site: SiteSettings = useMemo(
-    () => ({ scheme, backend, setScheme, setBackend, activeBackend, reportBackend: setActiveBackend, gpuOnly: route.gpuOnly }),
+    () => ({ scheme, backend, setScheme, setBackend, activeBackend, reportBackend: setActiveBackend, gpuOnly: route.gpuOnly, support: route.support }),
     [scheme, backend, activeBackend, route],
   );
 
@@ -295,8 +293,6 @@ export function App() {
   );
 }
 
-/** GPU backends first (what Auto picks), then the D3 renderers (used when chosen in the header). */
-const SITE_BACKENDS = [...DEFAULT_BACKENDS, d3SvgBackend, d3CanvasBackend];
 
 const BACKEND_TITLES: Record<SiteBackend, string> = {
   auto: 'Best available GPU backend',

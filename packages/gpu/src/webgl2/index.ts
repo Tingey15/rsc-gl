@@ -70,14 +70,18 @@ class GLBuffer implements GpuBuffer {
     const gl = this.device.gl;
     gl.bindVertexArray(null);
     const next = gl.createBuffer()!;
-    gl.bindBuffer(gl.COPY_WRITE_BUFFER, next);
-    gl.bufferData(gl.COPY_WRITE_BUFFER, size, gl.DYNAMIC_DRAW);
+    // Bind to the buffer's own target first: WebGL fixes a buffer's type on its first bind, and a buffer first bound to
+    // COPY_WRITE_BUFFER can never be bound as ELEMENT_ARRAY_BUFFER (index buffers that grew would stop drawing).
+    gl.bindBuffer(this.target, next);
+    gl.bufferData(this.target, size, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(this.target, null);
     if (preserve) {
       gl.bindBuffer(gl.COPY_READ_BUFFER, this.handle);
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, next);
       gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, this.byteLength);
       gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
     }
-    gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
     gl.deleteBuffer(this.handle);
     this.handle = next;
     this.byteLength = size;

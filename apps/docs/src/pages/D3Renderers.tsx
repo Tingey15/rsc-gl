@@ -1,3 +1,4 @@
+import { withBase } from '../base';
 import D3SideBySide from '../demos/d3/D3SideBySide';
 import D3SideBySideSrc from '../demos/d3/D3SideBySide.tsx?raw';
 import { Callout, Demo, H2, H3, Page, PropsTable } from '../components/docs';
@@ -11,6 +12,8 @@ export function D3RenderersPage() {
     >
       <Callout>
         Use the renderer switch in the header to view any page with <b>D3 SVG</b> or <b>D3 Canvas</b>. The demo below pins each column to one renderer.
+        Charts drawn this way are called <b>RSC-D3</b> on the <a href={withBase('/benchmark')}>benchmark</a> and{' '}
+        <a href={withBase('/why-gpu')}>Choosing a renderer</a> pages.
       </Callout>
       <Demo title="D3SideBySide.tsx" code={D3SideBySideSrc}>
         <D3SideBySide />
@@ -45,6 +48,8 @@ chart.backend; // 'd3-svg'`}
 
       <H2>SVG or Canvas?</H2>
       <PropsTable
+        label="SVG or Canvas"
+        headers={['Renderer', 'Draws with', 'Best for']}
         rows={[
           { name: 'D3 SVG (d3-svg)', type: 'one element per mark', description: 'Real SVG elements, axes and labels included, that you can inspect and style with CSS; crisp at any zoom. Best up to a few thousand marks per chart.' },
           { name: 'D3 Canvas (d3-canvas)', type: '2D canvas', description: 'Paints the same marks on a canvas, so it stays smooth with tens of thousands of marks. Static marks reuse their cached Path2D between frames.' },
@@ -72,6 +77,8 @@ chart.backend; // 'd3-svg'`}
 
       <H2>Feature support</H2>
       <PropsTable
+        label="D3 renderer feature support"
+        headers={['Feature', 'On D3', 'Details']}
         rows={[
           { name: 'All 2D chart types', type: 'supported', description: 'Bars, lines, areas, scatter, pie, heatmap, candlestick, Gantt, waterfall, boxplot, histogram, funnel, treemap, sunburst, Sankey, chord, Venn, bullet, radar, radial, maps, small multiples.' },
           { name: 'Animation', type: 'supported', description: 'Enter / update / exit, staggering, loaders that turn into the chart, chart-type morphing, reduced-motion support.' },

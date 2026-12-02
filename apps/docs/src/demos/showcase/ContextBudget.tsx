@@ -104,11 +104,18 @@ export default function ContextBudget() {
           One element per mark: {CHARTS} charts × {int(points)} points = <b>{int(CHARTS * points)}</b> nodes, plus about {SVG_FRAME_NODES} per chart for axes
           and gridlines: <b>{int(svgNodes)}</b> DOM nodes to create, style and lay out.
         </Panel>
-        <Panel title="RSC-GL (measured)">
+        <Panel title={`RSC-GL (measured${devices.backend !== '–' ? `, ${devices.backend}` : ''})`}>
           {dom ? (
             <>
-              <b>{int(dom.nodes)}</b> DOM nodes and {dom.canvases} canvases for all {CHARTS} charts, on <b>{devices.count}</b> GPU device ({devices.backend}).
-              The node count does not change with the number of points.
+              <b>{int(dom.nodes)}</b> DOM nodes and {dom.canvases} canvases for all {CHARTS} charts,{' '}
+              {devices.vector ? (
+                <>drawn with {devices.backend} and no GPU device.</>
+              ) : (
+                <>
+                  on <b>{devices.count}</b> GPU device ({devices.backend}).
+                </>
+              )}{' '}
+              {devices.backend === 'D3 SVG' ? 'With D3 SVG every point is an element, so the node count grows with the data.' : 'The node count does not change with the number of points.'}
             </>
           ) : (
             'Mount the charts to measure.'
@@ -122,7 +129,7 @@ export default function ContextBudget() {
           { label: 'Mount → all painted', value: ms(paintMs, 0), title: 'From the click until every chart has drawn its first frame' },
           { label: 'DOM nodes (measured)', value: dom ? int(dom.nodes) : '–' },
           { label: 'SVG estimate', value: int(svgNodes), title: `${CHARTS} × ${points} marks + ${CHARTS} × ${SVG_FRAME_NODES} frame nodes` },
-          { label: 'GPU devices', value: devices.count ? `${devices.count} (${devices.backend})` : '–' },
+          { label: 'GPU devices', value: devices.count ? `${devices.count} (${devices.backend})` : devices.vector ? `0 (${devices.backend})` : '–' },
         ]}
       />
       {mounted ? (

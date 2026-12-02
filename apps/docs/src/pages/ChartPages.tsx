@@ -35,7 +35,7 @@ const CURVES = ['linear', 'monotoneX', 'natural', 'catmullRom', 'step', 'stepBef
 export function LinesPage() {
   const { scheme } = useSite();
   return (
-    <Page title="Lines" lede="Line charts show trends over continuous or ordered dimensions. Lines are drawn as instanced GPU segments with exact round joins, arc-length dashing and analytic anti-aliasing.">
+    <Page title="Lines" lede="Line charts show trends over continuous or ordered dimensions. On WebGPU and WebGL2, lines are drawn as instanced segments with exact round joins, arc-length dashing and analytic anti-aliasing; the D3 renderers draw them as paths with the same joins and dashes.">
       <H2>Basics</H2>
       <Demo title="BasicLines.tsx" code={BasicLinesSrc}>
         <BasicLines />
@@ -93,7 +93,7 @@ export function LinesPage() {
       <PropsTable
         rows={[
           { name: 'curve', type: "'linear' | 'monotoneX' | 'natural' | 'step' | …", default: "'monotoneX'", description: 'Interpolation between points (12 curve types).' },
-          { name: 'lineType', type: "'solid' | 'dashed' | 'dotted' | 'dotDash' | number[]", default: "'solid'", description: 'Dash pattern evaluated per fragment on the GPU.' },
+          { name: 'lineType', type: "'solid' | 'dashed' | 'dotted' | 'dotDash' | number[]", default: "'solid'", description: 'Dash pattern (evaluated per fragment on WebGPU and WebGL2, as stroke-dasharray on D3).' },
           { name: 'lineWidth', type: "'XS' … 'XL' | number", default: '2', description: 'Stroke width in CSS pixels.' },
           { name: 'showMark', type: "boolean | 'start' | 'end' | (p) => boolean", default: 'false', description: 'Point markers.' },
           { name: 'area / gradient', type: 'boolean', default: 'false', description: 'Fill below the line (optionally fading to transparent).' },
@@ -108,7 +108,7 @@ export function LinesPage() {
 
 export function AreasPage() {
   return (
-    <Page title="Areas" lede="Stacked and floating areas are GPU triangle strips that morph between datasets.">
+    <Page title="Areas" lede="Stacked and floating areas that morph between datasets: triangle strips on WebGPU and WebGL2, paths on the D3 renderers.">
       <H2>Stacked areas</H2>
       <Demo title="StackedArea.tsx" code={StackedAreaSrc}>
         <StackedArea />
@@ -126,7 +126,7 @@ export function AreasPage() {
 
 export function ScatterPage() {
   return (
-    <Page title="Scatter & bubble" lede="Scatter points are instanced SDF symbols. A typed-array fast path renders millions of points, with a spatial grid index for instant hover.">
+    <Page title="Scatter & bubble" lede="Scatter points are instanced SDF symbols on WebGPU and WebGL2 and symbol paths on the D3 renderers. A typed-array fast path renders millions of points on the GPU (the D3 renderers draw up to 20,000 per series), with a spatial grid index for instant hover.">
       <H2>Basics</H2>
       <Demo title="Clusters.tsx" code={ClustersSrc}>
         <Clusters />
@@ -141,7 +141,8 @@ export function ScatterPage() {
       <H2>Millions of points</H2>
       <p>
         Pass interleaved coordinates in <code>positions</code> (a <code>Float32Array</code>). The engine writes straight into the GPU instance
-        buffer and skips per-item objects. Scroll to zoom, drag to pan, and double-click to reset.
+        buffer and skips per-item objects. The D3 renderers draw at most 20,000 evenly spaced points per series from the same array, while hover and
+        tooltips still see every point. Scroll to zoom, drag to pan, and double-click to reset.
       </p>
       <Demo title="MillionPoints.tsx" code={MillionPointsSrc}>
         <MillionPoints />
@@ -163,7 +164,7 @@ export function ScatterPage() {
 export function PiePage() {
   const { scheme } = useSite();
   return (
-    <Page title="Pie & donut" lede="Slices are instanced quads shaded by an annular-sector SDF, with exact padding, corner radius and anti-aliasing at any size.">
+    <Page title="Pie & donut" lede="Slices are instanced quads shaded by an annular-sector SDF on WebGPU and WebGL2, and d3-shape arcs on the D3 renderers, with exact padding, corner radius and anti-aliasing at any size.">
       <H2>Basics</H2>
       <Demo title="BasicPie.tsx" code={BasicPieSrc}>
         <BasicPie />
@@ -224,7 +225,7 @@ export function PiePage() {
 
 export function SparkGaugePage() {
   return (
-    <Page title="Sparklines & gauges" lede="Compact charts for dashboards and KPI tiles. Every tile shares the same GPU device, so dozens of them cost almost nothing.">
+    <Page title="Sparklines & gauges" lede="Compact charts for dashboards and KPI tiles. Every tile shares one frame loop (and, on WebGPU or WebGL2, one GPU device), so dozens of them cost almost nothing.">
       <H2>Sparklines</H2>
       <Demo title="Sparklines.tsx" code={SparklinesSrc}>
         <Sparklines />

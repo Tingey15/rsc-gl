@@ -1,7 +1,8 @@
 import { withBase } from '../base';
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RenderEngine } from '@rsc-gl/core';
-import { BarChart, LineChart, ScatterChart, type ChartHandle } from '@rsc-gl/react';
+import { BarChart, ChartsEngineProvider, LineChart, ScatterChart, type ChartHandle } from '@rsc-gl/react';
+import { d3CanvasBackend, d3SvgBackend } from '@rsc-gl/core/d3';
 import { Callout, H2, Page } from '../components/docs';
 import { useSite } from '../components/docs';
 import {
@@ -23,15 +24,15 @@ import {
 
 // The comparison libraries load only on this page.
 const LegacyChart = lazy(() => import('../demos/bench/LegacyCharts'));
-const D3Chart = lazy(() => import('../demos/bench/D3Charts'));
 const LEGACY = 'React Spectrum Charts';
-const D3 = 'D3';
+/** RSC-GL's own charts on its D3 SVG or D3 Canvas renderer: the same component and features as RSC-GL, without a GPU. */
+const D3 = 'RSC-D3';
 const OURS = 'RSC-GL';
 type Lib = typeof OURS | typeof D3 | typeof LEGACY;
 const LIBS: Lib[] = [OURS, D3, LEGACY];
 const STORAGE_KEY = 'rsc-gl-bench-results-v2';
 /** Bumped whenever the harness changes what or how it measures; stored results from older versions are dropped. */
-const HARNESS_VERSION = 5;
+const HARNESS_VERSION = 6;
 /** Rounds per library: multiples of 6 cycle through every ordering of three libraries equally often. */
 const ROUND_OPTIONS = [1, 6, 12, 18, 24];
 
@@ -99,7 +100,7 @@ const METRICS: MetricDef[] = [
     label: 'Resize',
     unit: 'ms',
     better: 'lower',
-    help: 'Shrink the container to 70% width until frames are smooth again. D3 baseline is not responsive (n/a).',
+    help: 'Shrink the container to 70% width until frames are smooth again.',
   },
   {
     key: 'fps',
@@ -177,7 +178,7 @@ const METRICS: MetricDef[] = [
     unit: '',
     better: 'lower',
     info: true,
-    help: 'Grid scenarios: WebGL contexts created while the N charts mount (counted by wrapping canvas getContext for that moment only), and for RSC-GL the GPU devices its render engines hold, whichever is larger. RSC-GL shares one device across every chart (on WebGPU each chart canvas is configured on that one device; on WebGL2 charts copy from one shared context). D3 and React Spectrum Charts draw with SVG or Canvas 2D and use none. Not scored.',
+    help: 'Grid scenarios: WebGL contexts created while the N charts mount (counted by wrapping canvas getContext for that moment only), and for RSC-GL the GPU devices its render engines hold, whichever is larger. RSC-GL shares one device across every chart (on WebGPU each chart canvas is configured on that one device; on WebGL2 charts copy from one shared context). RSC-D3 and React Spectrum Charts draw with SVG or Canvas 2D and use none. Not scored.',
   },
 ];
 const metricDef = (k: MetricKey) => METRICS.find((m) => m.key === k)!;
@@ -746,7 +747,6 @@ interface Environment {
   gpuAdapter: string | null;
   webglRenderer: string | null;
   rscGlBackend: string | null;
-  d3Version: string | null;
   vegaVersion: string | null;
   buildMode: string;
   preciseHeap: boolean;
@@ -781,7 +781,7 @@ async function collectEnvironment(): Promise<Environment> {
   } catch {
     /* unavailable */
   }
-  const [d3m, lm] = await Promise.all([import('../demos/bench/D3Charts').catch(() => null), import('../demos/bench/LegacyCharts').catch(() => null)]);
+  const lm = await import('../demos/bench/LegacyCharts').catch(() => null);
   return {
     userAgent: navigator.userAgent,
     platform: navigator.platform,
@@ -794,7 +794,6 @@ async function collectEnvironment(): Promise<Environment> {
     gpuAdapter,
     webglRenderer,
     rscGlBackend: null,
-    d3Version: d3m?.d3Version ?? null,
     vegaVersion: lm?.vegaVersion ?? null,
     buildMode: import.meta.env.DEV ? 'development' : 'production',
     preciseHeap: heapIsPrecise(),
@@ -806,7 +805,7 @@ async function collectEnvironment(): Promise<Environment> {
 
 /* ------------------------------------------------------------------ charts */
 
-/** Our chart, reporting its first painted frame and the GPU backend it got. */
+/** Our chart (RSC-GL, or RSC-D3 inside a D3 engine provider), reporting its first painted frame and the backend it got. */
 const OurChart = memo(function OurChart({
   scenario,
   data,
@@ -978,7 +977,8 @@ const heavyLegacySvg = (sc: Scenario, s: Settings) => !!sc.heavySvg && s.runLega
 /** Libraries that run for a scenario: heavy SVG / legacy runs need the confirmation box. */
 function libsFor(sc: Scenario, s: Settings): Lib[] {
   return LIBS.filter((lib) => {
-    if (lib === D3) return s.runD3 && (!sc.heavy || s.d3Renderer === 'canvas' || s.allowHeavy);
+    // RSC-D3 thins typed-array scatter to 20,000 drawn points, so only its SVG lines and bars at 100,000+ need the confirmation.
+    if (lib === D3) return s.runD3 && (!sc.heavy || sc.kind === 'scatter' || s.d3Renderer === 'canvas' || s.allowHeavy);
     if (lib === LEGACY) return s.runLegacy && (!sc.heavy || s.allowHeavy) && (!heavyLegacySvg(sc, s) || s.allowHeavy);
     return true;
   });
@@ -987,11 +987,16 @@ function libsFor(sc: Scenario, s: Settings): Lib[] {
 /** Hover target inside one library's chart container (each chart has one). */
 const PLOT_SELECTOR: Record<Lib, string> = {
   [OURS]: '.rgl-plot',
-  [D3]: 'svg.d3-plot',
+  [D3]: '.rgl-plot',
   [LEGACY]: 'canvas.marks, svg.marks',
 };
 
-const rendererLabel = (lib: Lib, s: Settings, backend: string) => (lib === OURS ? backend || 'webgpu / webgl2' : lib === D3 ? s.d3Renderer : s.legacyRenderer);
+const rendererLabel = (lib: Lib, s: Settings, backend: string) =>
+  lib === OURS ? backend || 'webgpu / webgl2' : lib === D3 ? backend || `d3-${s.d3Renderer}` : s.legacyRenderer;
+
+/** RSC-D3's engines: one renderer each, so the D3 panel never falls back to the GPU. */
+const D3_SVG_ONLY = [d3SvgBackend];
+const D3_CANVAS_ONLY = [d3CanvasBackend];
 
 function loadStored(): LibResult[] {
   try {
@@ -1066,7 +1071,6 @@ export function BenchmarkPage() {
   // Warm the comparison bundles so their download is not counted as render time.
   useEffect(() => {
     void import('../demos/bench/LegacyCharts');
-    void import('../demos/bench/D3Charts');
     // StrictMode runs mount effects twice in development.
     strictCount.current++;
     void collectEnvironment().then((e) => {
@@ -1193,8 +1197,8 @@ export function BenchmarkPage() {
       await settle(interval);
     }
 
-    // Resize (the D3 baseline has no responsive layout).
-    if (lib !== D3 && box) {
+    // Resize.
+    if (box) {
       const t = performance.now();
       box.style.width = '70%';
       push('resize', (await settle(interval)) - t);
@@ -1262,7 +1266,7 @@ export function BenchmarkPage() {
 
     // Leave every chart on screen for a visual comparison (not timed; the heaviest stay off).
     const show = { ...none };
-    for (const lib of libs) show[lib] = !(sc.heavy && lib !== OURS && (lib === LEGACY || s.d3Renderer === 'svg')) && !(sc.heavySvg && lib === LEGACY);
+    for (const lib of libs) show[lib] = !(sc.heavy && lib !== OURS && (lib === LEGACY || (s.d3Renderer === 'svg' && sc.kind !== 'scatter'))) && !(sc.heavySvg && lib === LEGACY);
     setMounted(show);
 
     const at = new Date().toISOString();
@@ -1279,8 +1283,8 @@ export function BenchmarkPage() {
         charts: sc.charts ?? 1,
         lib,
         renderer: rendererLabel(lib, s, backends.get(lib) ?? ''),
-        backend: lib === OURS ? (backends.get(lib) ?? '') : lib === D3 ? `d3 ${s.d3Renderer}` : `vega ${s.legacyRenderer}`,
-        sampling: lib === OURS && (sc.kind === 'line' || sc.kind === 'many' || sc.kind === 'stream' || sc.kind === 'grid') ? s.sampling : false,
+        backend: lib === LEGACY ? `vega ${s.legacyRenderer}` : (backends.get(lib) ?? ''),
+        sampling: lib !== LEGACY && (sc.kind === 'line' || sc.kind === 'many' || sc.kind === 'stream' || sc.kind === 'grid') ? s.sampling : false,
         rounds: samples.get(lib)!.firstPaint?.length ?? 0,
         samples: samples.get(lib)!,
         at,
@@ -1338,15 +1342,9 @@ export function BenchmarkPage() {
             return lib === OURS ? (
               <OurChart key={`${active.id}-${i}`} scenario={active} data={shown} onReady={onChartReady} sampling={settings.sampling} height={height} />
             ) : lib === D3 ? (
-              <D3Chart
-                key={`${active.id}-${i}`}
-                scenario={active}
-                data={shown}
-                renderer={settings.d3Renderer}
-                height={height}
-                colorScheme={scheme}
-                onReady={onPlainReady}
-              />
+              <ChartsEngineProvider key={`${active.id}-${i}`} backends={settings.d3Renderer === 'svg' ? D3_SVG_ONLY : D3_CANVAS_ONLY}>
+                <OurChart scenario={active} data={shown} onReady={onChartReady} sampling={settings.sampling} height={height} />
+              </ChartsEngineProvider>
             ) : (
               <LegacyChart
                 key={`${active.id}-${i}`}
@@ -1370,7 +1368,7 @@ export function BenchmarkPage() {
   const selectedVerdicts = verdicts(LIBS.map(latest).filter((r): r is LibResult => !!r));
   const heavyNote =
     !settings.allowHeavy &&
-    ((selected.heavy && (settings.runLegacy || (settings.runD3 && settings.d3Renderer === 'svg'))) || heavyLegacySvg(selected, settings));
+    ((selected.heavy && (settings.runLegacy || (settings.runD3 && settings.d3Renderer === 'svg' && selected.kind !== 'scatter'))) || heavyLegacySvg(selected, settings));
 
   const exportPayload = () => ({
     generatedAt: new Date().toISOString(),
@@ -1391,10 +1389,12 @@ export function BenchmarkPage() {
   return (
     <Page
       title="Benchmark: GPU vs SVG / Canvas"
-      lede="The same data and the same chart, rendered live in your browser by RSC-GL (WebGPU / WebGL2), hand-written D3 (SVG or Canvas 2D) and React Spectrum Charts (Vega-based) (SVG or Canvas 2D). Each library is measured alone, several times, taking turns in every possible order."
+      lede="The same data and the same chart, rendered live in your browser by RSC-GL on the GPU (WebGPU / WebGL2), the same RSC-GL component on its D3 renderers (RSC-D3: SVG or Canvas 2D), and React Spectrum Charts (Vega-based, SVG or Canvas 2D). Each library is measured alone, several times, taking turns in every possible order."
+      gpuComparison="this benchmark"
+      gpuComparisonDetail="its RSC-GL panel always draws with WebGPU or WebGL2, and its RSC-D3 panel with the SVG or Canvas option chosen below"
     >
       <Callout kind="warning">
-        Large React Spectrum Charts and D3 SVG runs (100,000+ points) can freeze this tab for a long time or run out of memory: each mark becomes a scene-graph
+        Large React Spectrum Charts and RSC-D3 SVG line runs (100,000+ points) can freeze this tab for a long time or run out of memory: each mark becomes a scene-graph
         object (and, with SVG, a DOM node). They are skipped unless you tick the confirmation box, and are capped at 6 rounds when they do. All libraries run
         unminified development builds here; production builds are faster for all of them.
       </Callout>
@@ -1441,10 +1441,10 @@ export function BenchmarkPage() {
           }}
         >
           <label>
-            <input type="checkbox" checked={settings.runD3} disabled={busy} onChange={(e) => set('runD3', e.target.checked)} /> D3{' '}
-            <select value={settings.d3Renderer} disabled={busy} onChange={(e) => set('d3Renderer', e.target.value as 'canvas' | 'svg')}>
-              <option value="svg">SVG</option>
-              <option value="canvas">Canvas 2D</option>
+            <input type="checkbox" checked={settings.runD3} disabled={busy} onChange={(e) => set('runD3', e.target.checked)} /> {D3}{' '}
+            <select value={settings.d3Renderer} disabled={busy} aria-label="RSC-D3 renderer" onChange={(e) => set('d3Renderer', e.target.value as 'canvas' | 'svg')}>
+              <option value="svg">D3 SVG</option>
+              <option value="canvas">D3 Canvas</option>
             </select>
           </label>
           <label>
@@ -1476,12 +1476,12 @@ export function BenchmarkPage() {
           </span>
           <span className="option-with-tip">
             <label>
-              <input type="checkbox" checked={settings.sampling} disabled={busy} onChange={(e) => set('sampling', e.target.checked)} /> RSC-GL line sampling
+              <input type="checkbox" checked={settings.sampling} disabled={busy} onChange={(e) => set('sampling', e.target.checked)} /> RSC line sampling
             </label>
-            <InfoTip label="RSC-GL line sampling">
-              RSC-GL&apos;s default for long lines. A chart can only show so much detail across its width, so RSC-GL keeps the highest and lowest point in each
+            <InfoTip label="RSC line sampling">
+              The default for long lines in RSC-GL and RSC-D3. A chart can only show so much detail across its width, so it keeps the highest and lowest point in each
               pixel column (min-max) and skips the rest. The line looks the same and no peaks are lost, but far fewer points are drawn. It is off here by
-              default so all three libraries draw every point; turn it on to see RSC-GL&apos;s normal behavior. Affects the line, live, dashboard and grid
+              default so all three libraries draw every point; turn it on to see their normal behavior. Affects the line, live, dashboard and grid
               scenarios.
             </InfoTip>
           </span>
@@ -1546,7 +1546,7 @@ export function BenchmarkPage() {
           <div ref={boxes[OURS]}>{panels(OURS)}</div>
         </BenchPanel>
         {settings.runD3 && (
-          <BenchPanel title={D3} subtitle={settings.d3Renderer === 'svg' ? 'SVG' : 'Canvas 2D'} r={latest(D3)}>
+          <BenchPanel title={D3} subtitle={settings.d3Renderer === 'svg' ? 'D3 SVG' : 'D3 Canvas'} r={latest(D3)}>
             <div ref={boxes[D3]}>{panels(D3)}</div>
           </BenchPanel>
         )}
@@ -1613,8 +1613,8 @@ export function BenchmarkPage() {
         <li>
           <b>GPU context limits.</b> Browsers cap the number of live WebGL contexts per page; Chromium-based browsers keep about 16. When a page creates one
           more, the browser drops the oldest (Chromium logs &ldquo;Too many active WebGL contexts&rdquo;), and that chart goes blank until it rebuilds. A GPU
-          library that gives every chart its own context therefore loses charts somewhere past that limit. (Neither of the other libraries tested here uses a
-          GPU context, so this applies to GPU chart libraries in general.) WebGPU has no such cap, but a device per chart still compiles its own pipelines and
+          library that gives every chart its own context therefore loses charts somewhere past that limit. (Neither RSC-D3 nor React Spectrum Charts uses a GPU
+          context, so this applies to GPU chart libraries in general.) WebGPU has no such cap, but a device per chart still compiles its own pipelines and
           holds its own buffers. RSC-GL creates one device per page and shares it: on WebGPU each chart&apos;s canvas is configured on that device, on WebGL2
           each chart is drawn in one shared context and copied to its own canvas. All charts share one requestAnimationFrame loop, and only charts that changed
           are drawn. The <i>GPU contexts</i> column shows the count at every grid size.
@@ -1639,6 +1639,10 @@ export function BenchmarkPage() {
       </p>
 
       <H2>Same chart in all three</H2>
+      <p>
+        RSC-GL and RSC-D3 are the same component with the same options, interaction and accessibility; only the renderer differs (WebGPU or WebGL2 against
+        D3 drawing SVG elements or a 2D canvas). So their gap is the cost of the renderer alone. React Spectrum Charts is a separate library.
+      </p>
       <ul>
         <li>Identical data from a seeded generator; each library receives it in its usual input format, prepared before timing starts.</li>
         <li>
@@ -1646,8 +1650,8 @@ export function BenchmarkPage() {
           no legend, no animation.
         </li>
         <li>
-          Same hover behavior: a tooltip, and for scatter and bars every other mark dims (D3 sets each mark&apos;s opacity, React Spectrum Charts re-encodes
-          them, RSC-GL fades them on the GPU). Synthetic input sends the events a real mouse does (over / out / move, pointer and mouse) to the element under
+          Same hover behavior: a tooltip, and for scatter and bars every other mark dims (RSC-GL fades them on the GPU, RSC-D3 writes each mark&apos;s
+          opacity, React Spectrum Charts re-encodes them). Synthetic input sends the events a real mouse does (over / out / move, pointer and mouse) to the element under
           the pointer.
         </li>
         <li>
@@ -1665,11 +1669,10 @@ export function BenchmarkPage() {
           every step, so each pays the same harness cost.
         </li>
         <li>
-          Remaining differences: RSC-GL reads scatter points from a typed array (its documented fast path for large data). Its line sampling is off by default
-          here so every library draws every vertex; turn it on to see the default behavior. The D3 baseline has no accessibility layer and no responsive
-          resizing, and reads its width immediately instead of waiting for a resize observer (about one frame of head start), so it does less work than the
-          other two. On line hover RSC-GL also draws a crosshair and React Spectrum Charts a rule; RSC-GL fades marks over 180 ms and stops highlighting beyond
-          30 px from a point. Timings end when the main thread presents a frame; GPU and rasterization work finishing later is not captured. The page runs as a
+          Remaining differences: RSC-GL and RSC-D3 read scatter points from a typed array (their documented fast path for large data); above 20,000 points
+          RSC-D3 draws an evenly thinned 20,000 per series, so at 100,000+ it draws fewer marks than the other two. Their line sampling is off by default here
+          so every library draws every vertex; turn it on to see the default behavior. On line hover RSC-GL and RSC-D3 also draw a crosshair and React Spectrum
+          Charts a rule; they fade marks over 180 ms and stop highlighting beyond 30 px from a point. Timings end when the main thread presents a frame; GPU and rasterization work finishing later is not captured. The page runs as a
           development build; production builds are faster for all three.
         </li>
       </ul>
@@ -1972,7 +1975,7 @@ function Scoreboard({ results }: { results: LibResult[] }) {
           <p style={{ margin: '6px 0 0', color: 'var(--bad-text)', fontWeight: 600 }}>
             These results mix renderers (
             {[...d3Renderers]
-              .map((x) => `D3 ${x}`)
+              .map((x) => `RSC-D3 ${x}`)
               .concat([...legacyRenderers].map((x) => `React Spectrum Charts ${x}`))
               .join(', ')}
             ) across scenarios. For a single comparison, run every scenario with the same settings (Run full suite).

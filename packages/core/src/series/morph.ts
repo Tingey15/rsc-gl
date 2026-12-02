@@ -11,7 +11,7 @@ import { percentText, shareSummary, shownPoints, summarizeEach, valueText } from
 
 export interface MorphSeriesOptions extends BaseSeriesOptions {
   type: 'morph';
-  /** Shape every item takes; changing it morphs items on the GPU. */
+  /** Shape every item takes; changing it morphs the items from one shape to the other. */
   mode?: 'bar' | 'horizontalBar' | 'pie' | 'donut' | 'radial';
   showLabels?: boolean;
 }

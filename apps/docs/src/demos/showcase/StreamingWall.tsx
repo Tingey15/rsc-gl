@@ -89,8 +89,8 @@ export default function StreamingWall() {
           { label: 'Frame p95', value: running && frames ? ms(frames.p95) : '–' },
           {
             label: 'GPU devices',
-            value: devices.count ? `${devices.count} (${devices.backend})` : '–',
-            title: 'GPU devices created on this page. Every chart on the page shares it.',
+            value: devices.count ? `${devices.count} (${devices.backend})` : devices.vector ? `0 (${devices.backend})` : '–',
+            title: devices.vector ? 'The D3 renderers draw without a GPU device.' : 'GPU devices created on this page. Every chart on the page shares it.',
           },
         ]}
       />
