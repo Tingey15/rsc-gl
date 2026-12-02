@@ -1,5 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { WorkerChart as EngineWorkerChart, type ChartOptions } from '@rsc-gl/core';
+import { D3_UNSUPPORTED_TITLE, injectStyles, isD3Backend, WorkerChart as EngineWorkerChart, type ChartOptions } from '@rsc-gl/core';
+import { useEngineOptions } from './context';
 import type { ChartSize } from './GLChart';
 
 export interface WorkerChartProps {
@@ -26,9 +27,15 @@ export function WorkerChart(props: WorkerChartProps) {
   const chart = useRef<EngineWorkerChart | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  // Worker rendering draws on an OffscreenCanvas with a GPU; the D3 renderers need the page's DOM.
+  const preferred = useEngineOptions().prefer;
+  const d3 = isD3Backend(preferred);
+  useEffect(() => {
+    if (d3) injectStyles(document);
+  }, [d3]);
 
   useEffect(() => {
-    if (!host.current) return;
+    if (!host.current || d3) return;
     const worker = latest.current.worker();
     const c = new EngineWorkerChart(host.current, worker, latest.current.options, {
       prefer: latest.current.prefer,
@@ -42,7 +49,7 @@ export function WorkerChart(props: WorkerChartProps) {
       worker.terminate();
       chart.current = null;
     };
-  }, []);
+  }, [d3]);
 
   const first = useRef(true);
   useEffect(() => {
@@ -53,5 +60,15 @@ export function WorkerChart(props: WorkerChartProps) {
     chart.current?.setOptions(props.options);
   }, [props.options]);
 
-  return <div ref={host} className={props.className} style={{ position: 'relative', width: toCss(props.width, '100%'), height: toCss(props.height, '300px'), ...props.style }} />;
+  const style: CSSProperties = { position: 'relative', width: toCss(props.width, '100%'), height: toCss(props.height, '300px'), ...props.style };
+  if (d3)
+    return (
+      <div className={props.className} style={style}>
+        <div className="rgl-unsupported" role="note">
+          <strong>{D3_UNSUPPORTED_TITLE}</strong>
+          <span>Worker rendering draws with WebGPU or WebGL2 on an OffscreenCanvas.</span>
+        </div>
+      </div>
+    );
+  return <div ref={host} className={props.className} style={style} />;
 }

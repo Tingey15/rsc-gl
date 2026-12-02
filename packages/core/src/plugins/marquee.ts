@@ -326,6 +326,14 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       mark.update(r && r.width > 0 && r.height > 0 ? [{ key: 'marquee', seriesIndex: -1, dataIndex: -1, value: { ...r, color: withAlpha(accent, 0.14), radius: 3, corners: 15 } }] : [], { duration: 0, easing: 'linear', stagger: 0 }, frame.now);
       mark.draw(pass, frame);
     },
+    svgNodes(frame, _ctx, layer) {
+      if (!mark || layer !== 'front') return [];
+      const r = options.overlay === false ? null : rect();
+      const accent = resolveColor(chart!.chartTheme.focusRing);
+      mark.style = { strokeColor: withAlpha(accent, 0.9), strokeWidth: 1.5, hoverGrow: 0 };
+      mark.update(r && r.width > 0 && r.height > 0 ? [{ key: 'marquee', seriesIndex: -1, dataIndex: -1, value: { ...r, color: withAlpha(accent, 0.14), radius: 3, corners: 15 } }] : [], { duration: 0, easing: 'linear', stagger: 0 }, frame.now);
+      return mark.svgNodes(frame.now);
+    },
     drawOverlay(g) {
       if (options.labels === false || options.overlay === false) return;
       const r = rect();

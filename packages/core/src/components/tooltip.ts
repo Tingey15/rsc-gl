@@ -11,6 +11,8 @@ export class TooltipView {
     this.el = document.createElement('div');
     this.el.className = 'rgl-tooltip';
     this.el.setAttribute('role', 'tooltip');
+    // Hover tooltips repeat what keyboard and screen-reader users hear through the live region; hidden ones stay out of the tree.
+    this.el.setAttribute('aria-hidden', 'true');
   }
 
   show(ctx: TooltipContext, options: TooltipOptions, bounds: { width: number; height: number }, activeSeries?: string): void {
@@ -25,6 +27,7 @@ export class TooltipView {
       }
     }
     this.el.toggleAttribute('data-open', true);
+    this.el.removeAttribute('aria-hidden');
     this.open = true;
     this.position(ctx.x, ctx.y, options, bounds);
   }
@@ -65,6 +68,7 @@ export class TooltipView {
     if (!this.open) return;
     this.open = false;
     this.el.removeAttribute('data-open');
+    this.el.setAttribute('aria-hidden', 'true');
   }
 
   get isOpen(): boolean {

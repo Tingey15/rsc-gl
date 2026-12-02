@@ -1,3 +1,6 @@
+import { hlMatch, NO_HIGHLIGHT, nodesToString, type HighlightState, type SvgNode } from '../svg/nodes';
+import { num, symbolPath } from '../svg/svg';
+import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import { packColor, type FrameState, type MarkItem } from '../marks/instance-mark';
 import { PointMark, symbolShapeId, writePointInstance, type PointAttrs } from '../marks/point-mark';
@@ -89,6 +92,14 @@ class GridIndex {
   }
 }
 
+/** Most points the vector (D3 and SVG export) renderers draw in typed-array mode. */
+const MAX_VECTOR_POINTS = 20000;
+
+/** Unpacks an RGBA8 color written by `packColor`. */
+function unpack(c: number): { rgb: string; a: number } {
+  return { rgb: `rgb(${c & 255},${(c >>> 8) & 255},${(c >>> 16) & 255})`, a: ((c >>> 24) & 255) / 255 };
+}
+
 class ScatterRenderer implements SeriesRenderer {
   private mark: PointMark;
   private index: GridIndex | null = null;
@@ -96,6 +107,17 @@ class ScatterRenderer implements SeriesRenderer {
   private owner: Int32Array = new Int32Array(0);
   private pointIdx: Int32Array = new Int32Array(0);
   private sizes: Float32Array = new Float32Array(0);
+  /** Typed-array mode: points written (arrays may be longer when rows were skipped), packed colors and symbol ids. */
+  private count = 0;
+  private colors: Uint32Array = new Uint32Array(0);
+  private strokes: Uint32Array = new Uint32Array(0);
+  private shapes: Uint8Array = new Uint8Array(0);
+  /** Typed-array entrance, replayed by the vector renderers. */
+  private directAnim: { start: number; transition: TransitionOptions; enter: boolean; x0: number; w: number } | null = null;
+  /** Settled vector nodes of typed-array mode, and copies faded per highlight alpha. */
+  private vectorCache: { base: SvgNode[]; faded: Map<number, SvgNode[]> } | null = null;
+  /** Point index of each cached node. */
+  private vectorOrder: number[] = [];
   private series: ScatterSeries[] = [];
   private xs = new Float32Array(0);
   private directMode = false;
@@ -218,6 +240,15 @@ class ScatterRenderer implements SeriesRenderer {
     }
     this.xs = xs;
     this.ys = ys;
+    this.count = n;
+    this.vectorCache = null;
+    if (direct) {
+      this.colors = Uint32Array.from(meta, (m) => m.color);
+      this.strokes = Uint32Array.from(meta, (m) => m.stroke);
+      this.shapes = Uint8Array.from(meta, (m) => m.shape);
+      const enter = !ctx.headless && ctx.enterAnimation && ctx.transition.duration > 0;
+      this.directAnim = { start: ctx.now, transition: { ...ctx.transition, duration: ctx.transition.duration * 1.6, stagger: 0.6 }, enter, x0: ctx.plot.x, w: Math.max(1, ctx.plot.width) };
+    }
     this.index = new GridIndex(xs, ys, n, ctx.plot.x - 20, ctx.plot.y - 20, ctx.plot.width + 40, ctx.plot.height + 40, 16);
   }
 
@@ -225,20 +256,87 @@ class ScatterRenderer implements SeriesRenderer {
     this.mark.draw(pass, frame);
   }
 
+  svgNodes(frame: FrameState): SvgNode[] {
+    if (!this.directMode) return this.mark.svgNodes(frame.now, frame.highlight, !frame.exporting);
+    return this.directNodes(frame.now, frame.highlight, !!frame.exporting);
+  }
+
   toSvg(now: number): string {
-    if (this.directMode) {
-      // Direct (typed-array) mode: emit up to 20k points.
-      const step = Math.max(1, Math.ceil(this.xs.length / 20000));
-      const out: string[] = [];
-      for (let i = 0; i < this.xs.length; i += step) {
-        const s = this.series[this.owner[i]];
-        if (!s) continue;
-        const r = this.sizes[i] / 2;
-        out.push(`<circle cx="${this.xs[i].toFixed(1)}" cy="${this.ys[i].toFixed(1)}" r="${r}" fill="${s.colorCss}" fill-opacity="${s.options.opacity ?? 0.85}"/>`);
+    return this.directMode ? nodesToString(this.directNodes(now, NO_HIGHLIGHT, true)) : this.mark.toSvg(now);
+  }
+
+  /**
+   * Typed-array mode as vector nodes: one node per point, thinned evenly to at
+   * most {@link MAX_VECTOR_POINTS} (SVG and 2D canvas cannot keep millions
+   * interactive). Points grow in with the same sweep as on the GPU. Settled
+   * nodes are cached, so hovering only swaps between a plain and a faded copy.
+   */
+  private directNodes(now: number, hl: HighlightState, exporting: boolean): SvgNode[] {
+    const a = this.directAnim;
+    const animating = !exporting && !!a && a.enter && now - a.start < a.transition.duration;
+    const fadeA = hl[3] >= 0.5 ? hl[2] : 1;
+    if (!animating && this.vectorCache) {
+      const base = this.vectorCache.base;
+      if (hl[3] < 0.5) return base;
+      let faded = base;
+      if (fadeA < 1) {
+        faded = this.vectorCache.faded.get(fadeA) ?? base.map((n) => ({ ...n, attrs: { ...n.attrs, opacity: num(fadeA) } }));
+        this.vectorCache.faded.set(fadeA, faded);
       }
-      return out.join('');
+      const out = new Array<SvgNode>(base.length);
+      const order = this.vectorOrder;
+      const grow = this.mark.hoverGrow;
+      for (let k = 0; k < base.length; k++) {
+        const i = order[k];
+        if (!hlMatch(hl, this.series[this.owner[i]]?.index ?? -1, this.pointIdx[i])) out[k] = faded[k];
+        else {
+          // The highlighted point lifts by the mark's hover growth, as in the shader.
+          const n = base[k];
+          const size = this.sizes[i] + grow * 2;
+          out[k] = { ...n, attrs: n.tag === 'circle' ? { ...n.attrs, r: num(size / 2) } : { ...n.attrs, d: symbolPath(this.shapes[i], this.xs[i], this.ys[i], size) } };
+        }
+      }
+      return out;
     }
-    return this.mark.toSvg(now);
+    const step = Math.max(1, Math.ceil(this.count / MAX_VECTOR_POINTS));
+    const out: SvgNode[] = [];
+    const order: number[] = [];
+    const sw = this.mark.strokeWidth;
+    const t = animating && a ? Math.min(1, Math.max(0, (now - a.start) / a.transition.duration)) : 1;
+    const progress = (i: number) => {
+      if (!animating || !a) return 1;
+      const delay = Math.min(1, Math.max(0, (this.xs[i] - a.x0) / a.w));
+      return ease(localProgress(t, delay, a.transition.stagger), EASING_ID[a.transition.easing]);
+    };
+    for (let i = 0; i < this.count; i += step) {
+      const size = this.sizes[i] * progress(i);
+      if (size <= 0.01) continue;
+      const fill = unpack(this.colors[i]);
+      // Each drawn point stands for `step` points: compound their opacity so dense, faint clouds keep their density.
+      if (step > 1 && fill.a < 1) fill.a = 1 - Math.pow(1 - fill.a, step);
+      const attrs: Record<string, string | number> =
+        this.shapes[i] === 0
+          ? { cx: num(this.xs[i]), cy: num(this.ys[i]), r: num(size / 2), fill: fill.rgb }
+          : { d: symbolPath(this.shapes[i], this.xs[i], this.ys[i], size), fill: fill.rgb };
+      if (fill.a < 1) attrs['fill-opacity'] = num(fill.a);
+      if (sw > 0) {
+        const st = unpack(this.strokes[i]);
+        attrs.stroke = st.rgb;
+        if (st.a < 1) attrs['stroke-opacity'] = num(st.a);
+        attrs['stroke-width'] = sw;
+      }
+      out.push({ key: `d${i}`, tag: this.shapes[i] === 0 ? 'circle' : 'path', attrs });
+      order.push(i);
+    }
+    this.vectorOrder = order;
+    if (animating) {
+      this.vectorCache = null;
+      // Fade like the settled path does.
+      if (fadeA < 1) for (let k = 0; k < out.length; k++) if (!hlMatch(hl, this.series[this.owner[order[k]]]?.index ?? -1, this.pointIdx[order[k]])) out[k].attrs.opacity = num(fadeA);
+      return out;
+    }
+    this.vectorCache = { base: out, faded: new Map() };
+    return this.directNodes(now, hl, exporting);
   }
 
   hitTest(x: number, y: number): HitResult | null {

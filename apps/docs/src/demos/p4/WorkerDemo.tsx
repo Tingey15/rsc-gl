@@ -1,5 +1,6 @@
+import { isD3Backend } from '@rsc-gl/core';
 import { useEffect, useMemo, useState } from 'react';
-import { LineChart, WorkerChart, type ChartOptions } from '@rsc-gl/react';
+import { LineChart, WorkerChart, useEngineOptions, type ChartOptions } from '@rsc-gl/react';
 import { useDemoScheme } from '../util';
 
 const signal = (t: number) => Math.sin(t / 18) * 40 + Math.sin(t / 5.3) * 12 + 60 + ((t * 7919) % 13) - 6;
@@ -11,6 +12,9 @@ export default function WorkerDemo() {
   const [stats, setStats] = useState<{ fps: number; frameMs: number } | null>(null);
   const [backend, setBackend] = useState('');
   const [blocked, setBlocked] = useState(false);
+  // Worker rendering needs a GPU in the worker; on the D3 renderers it stays off.
+  const prefer = useEngineOptions().prefer;
+  const noWorker = isD3Backend(prefer);
 
   // Main-thread chart: data arrives through React state.
   useEffect(() => {
@@ -57,7 +61,7 @@ export default function WorkerDemo() {
           {blocked ? 'Main thread blocked…' : 'Block the main thread for 3 s'}
         </button>
         <span style={{ fontSize: 13, color: 'var(--muted)' }}>
-          Worker: {backend || 'starting'} {stats ? `· ${stats.fps} fps · ${stats.frameMs.toFixed(2)} ms/frame` : ''}
+          Worker: {noWorker ? 'off (needs WebGPU or WebGL2)' : backend || 'starting'} {stats ? `· ${stats.fps} fps · ${stats.frameMs.toFixed(2)} ms/frame` : ''}
         </span>
       </div>
       <div className="row">

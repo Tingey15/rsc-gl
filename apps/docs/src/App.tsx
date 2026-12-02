@@ -1,7 +1,9 @@
 import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChartsEngineProvider, setReducedMotionPolicy, systemPrefersReducedMotion } from '@rsc-gl/react';
 import { RenderEngine } from '@rsc-gl/core';
-import { SiteContext, type SiteSettings } from './components/docs';
+import { d3CanvasBackend, d3SvgBackend } from '@rsc-gl/core/d3';
+import { DEFAULT_BACKENDS } from '@rsc-gl/react';
+import { BACKEND_LABELS, isD3, SiteContext, type SiteBackend, type SiteSettings } from './components/docs';
 import { ROUTES, type RouteDef } from './routes';
 import { stripBase, withBase } from './base';
 
@@ -138,7 +140,10 @@ export function App() {
   const path = usePath();
   useLinkInterception();
   const [scheme, setScheme] = useState<'light' | 'dark'>(() => (localStorageGet('scheme') as 'light' | 'dark') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
-  const [backend, setBackend] = useState<'auto' | 'webgpu' | 'webgl2'>(() => (localStorageGet('backend') as 'auto') ?? 'auto');
+  const [backend, setBackend] = useState<SiteBackend>(() => {
+    const saved = localStorageGet('backend');
+    return saved && saved in BACKEND_LABELS ? (saved as SiteBackend) : 'auto';
+  });
   const [activeBackend, setActiveBackend] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   // Phone layout: the sidebar is a drawer opened from the menu button.
@@ -168,12 +173,12 @@ export function App() {
   }, [scheme]);
   useEffect(() => localStorageSet('backend', backend), [backend]);
 
+  const route = ROUTES.find((r) => r.path === path) ?? ROUTES.find((r) => r.path === '/')!;
   const site: SiteSettings = useMemo(
-    () => ({ scheme, backend, setScheme, setBackend, activeBackend, reportBackend: setActiveBackend }),
-    [scheme, backend, activeBackend],
+    () => ({ scheme, backend, setScheme, setBackend, activeBackend, reportBackend: setActiveBackend, gpuOnly: route.gpuOnly }),
+    [scheme, backend, activeBackend, route],
   );
 
-  const route = ROUTES.find((r) => r.path === path) ?? ROUTES.find((r) => r.path === '/')!;
   const Comp = route.component;
   const pageKey = `${route.path}|${backend}|${forceMotion}`;
   const groups = useMemo(() => {
@@ -186,18 +191,18 @@ export function App() {
     return g;
   }, [query]);
 
-  // Charts report the backend they ended up on.
+  // The pill shows what the site's engine resolved to for the current choice (the same engine every chart below uses;
+  // engines from earlier choices and the D3 page's pinned charts have their own and are ignored).
   useEffect(() => {
-    const t = setInterval(() => {
-      const preferred = backend === 'auto' ? undefined : backend;
-      for (const e of RenderEngine.all()) if (e.backend && (!preferred || e.backend === preferred)) setActiveBackend(e.backend);
-    }, 500);
+    const engine = RenderEngine.get({ backends: SITE_BACKENDS, prefer: backend === 'auto' ? undefined : backend });
+    setActiveBackend(engine.backend);
+    const t = setInterval(() => setActiveBackend(engine.backend), 500);
     return () => clearInterval(t);
   }, [backend]);
 
   return (
     <SiteContext.Provider value={site}>
-      <ChartsEngineProvider prefer={backend === 'auto' ? undefined : backend}>
+      <ChartsEngineProvider backends={SITE_BACKENDS} prefer={backend === 'auto' ? undefined : backend}>
         <header className="topbar">
           <button
             className="icon-btn menu-btn"
@@ -219,8 +224,8 @@ export function App() {
           <span className="version">v0.1 · preview</span>
           <span className="topbar-spacer" />
           <input className="search" placeholder="Search docs…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search documentation" />
-          <span className="pill" data-ok={!!activeBackend} title="GPU backend in use">
-            {activeBackend ? activeBackend.toUpperCase() : 'GPU…'}
+          <span className="pill" data-ok={!!activeBackend} title="Renderer in use">
+            {activeBackend ? (BACKEND_LABELS[activeBackend as SiteBackend] ?? activeBackend.toUpperCase()) : isD3(backend) ? 'D3…' : 'GPU…'}
           </span>
           {reducedMotion && (
             <button
@@ -234,6 +239,7 @@ export function App() {
           )}
           <Fps />
           <BackendSwitch backend={backend} setBackend={setBackend} className="seg topbar-seg" />
+          <BackendSelect backend={backend} setBackend={setBackend} className="backend-select topbar-select" />
           <button className="icon-btn" onClick={() => setScheme(scheme === 'dark' ? 'light' : 'dark')} aria-label="Toggle dark mode">
             {scheme === 'dark' ? '☀' : '☾'}
           </button>
@@ -244,7 +250,7 @@ export function App() {
             {/* On phones the topbar has no room for these, so the drawer carries them. */}
             <div className="drawer-tools">
               <input className="search" placeholder="Search docs…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search documentation" />
-              <BackendSwitch backend={backend} setBackend={setBackend} className="seg" />
+              <BackendSelect backend={backend} setBackend={setBackend} className="backend-select" />
             </div>
             {[...groups].map(([group, routes]) => (
               <div className="nav-group" key={group}>
@@ -289,15 +295,58 @@ export function App() {
   );
 }
 
-function BackendSwitch({ backend, setBackend, className }: { backend: string; setBackend: (b: 'auto' | 'webgpu' | 'webgl2') => void; className: string }) {
+/** GPU backends first (what Auto picks), then the D3 renderers (used when chosen in the header). */
+const SITE_BACKENDS = [...DEFAULT_BACKENDS, d3SvgBackend, d3CanvasBackend];
+
+const BACKEND_TITLES: Record<SiteBackend, string> = {
+  auto: 'Best available GPU backend',
+  webgpu: 'WebGPU',
+  webgl2: 'WebGL2',
+  'd3-svg': 'D3, drawing SVG elements (no GPU)',
+  'd3-canvas': 'D3, painting a 2D canvas (no GPU)',
+};
+
+const GPU_CHOICES: SiteBackend[] = ['auto', 'webgpu', 'webgl2'];
+const D3_CHOICES: SiteBackend[] = ['d3-svg', 'd3-canvas'];
+
+/** Wide screens: one button per renderer, GPU choices and D3 choices in two groups. */
+function BackendSwitch({ backend, setBackend, className }: { backend: SiteBackend; setBackend: (b: SiteBackend) => void; className: string }) {
+  const button = (b: SiteBackend) => (
+    <button key={b} aria-pressed={backend === b} onClick={() => setBackend(b)} title={BACKEND_TITLES[b]}>
+      {BACKEND_LABELS[b]}
+    </button>
+  );
   return (
-    <div className={className} role="group" aria-label="Rendering backend">
-      {(['auto', 'webgpu', 'webgl2'] as const).map((b) => (
-        <button key={b} aria-pressed={backend === b} onClick={() => setBackend(b)}>
-          {b === 'auto' ? 'Auto' : b === 'webgpu' ? 'WebGPU' : 'WebGL2'}
-        </button>
-      ))}
+    <div className={className} role="group" aria-label="Renderer">
+      {GPU_CHOICES.map(button)}
+      <span className="seg-divider" aria-hidden />
+      {D3_CHOICES.map(button)}
     </div>
+  );
+}
+
+/** Narrower screens and the phone drawer: the same choice as a compact select. */
+function BackendSelect({ backend, setBackend, className }: { backend: SiteBackend; setBackend: (b: SiteBackend) => void; className: string }) {
+  return (
+    <label className={className}>
+      <span>Renderer</span>
+      <select value={backend} onChange={(e) => setBackend(e.target.value as SiteBackend)}>
+        <optgroup label="GPU">
+          {GPU_CHOICES.map((b) => (
+            <option key={b} value={b}>
+              {BACKEND_LABELS[b]}
+            </option>
+          ))}
+        </optgroup>
+        <optgroup label="D3 (no GPU)">
+          {D3_CHOICES.map((b) => (
+            <option key={b} value={b}>
+              {BACKEND_LABELS[b]}
+            </option>
+          ))}
+        </optgroup>
+      </select>
+    </label>
   );
 }
 

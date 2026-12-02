@@ -50,7 +50,7 @@ export default function StreamingWall() {
     }, 1000 / hz);
     const report = setInterval(() => {
       const secs = (performance.now() - tStart.current) / 1000;
-      setReadout({ updates: (ticks.current * charts) / secs, engineFps: RenderEngine.all().find((e) => e.backend)?.fps ?? 0, cost: cost.current.median });
+      setReadout({ updates: (ticks.current * charts) / secs, engineFps: RenderEngine.all().find((e) => e.backend && e.size > 0)?.fps ?? 0, cost: cost.current.median });
     }, 500);
     return () => {
       clearInterval(id);

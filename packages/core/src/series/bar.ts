@@ -1,3 +1,4 @@
+import type { SvgNode } from '../svg/nodes';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { RectMark, type RectAttrs } from '../marks/rect-mark';
@@ -143,6 +144,10 @@ class BarRenderer implements SeriesRenderer {
 
   toSvg(now: number): string {
     return this.mark.toSvg(now);
+  }
+
+  svgNodes(frame: FrameState): SvgNode[] {
+    return this.mark.svgNodes(frame.now, frame.highlight, !frame.exporting);
   }
 
   drawOverlay(g: CanvasRenderingContext2D, ctx: LayoutContext, now: number): void {

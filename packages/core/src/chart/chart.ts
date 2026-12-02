@@ -9,6 +9,8 @@ import { LegendView } from '../components/legend';
 import { injectStyles } from '../components/styles';
 import { TooltipView } from '../components/tooltip';
 import { RenderEngine, type Renderable, type RenderEngineOptions } from '../engine/render-engine';
+import { isVectorDevice, type VectorRenderer, type VectorScene } from '../engine/vector';
+import type { SvgNode } from '../svg/nodes';
 import { getFormatter, type Formatter } from '../format/format';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { RectMark, type RectAttrs } from '../marks/rect-mark';
@@ -117,6 +119,8 @@ export class Chart implements Renderable {
   readonly tooltipEl: HTMLElement;
   private readonly titleEl: HTMLElement;
   private readonly gpuCanvas: HTMLCanvasElement;
+  /** Draws the frame on vector devices (D3), in place of the GPU surface. */
+  private vector: VectorRenderer | null = null;
   private readonly overlay: HTMLCanvasElement;
   private readonly liveRegion: HTMLElement;
   private readonly stateEl: HTMLElement;
@@ -238,7 +242,7 @@ export class Chart implements Renderable {
     this.tableEl = document.createElement('div');
     this.tableEl.className = 'rgl-sr';
     this.tableEl.id = `${uid}-table`;
-    this.tableEl.setAttribute('role', 'region');
+    this.tableEl.setAttribute('role', 'group');
     this.tableEl.setAttribute('aria-label', 'Chart data');
     this.helpEl = document.createElement('div');
     this.helpEl.className = 'rgl-panel';
@@ -469,7 +473,7 @@ export class Chart implements Renderable {
    * by the device's texture size. `background: false` keeps it transparent.
    */
   async toCanvas(options: { pixelRatio?: number; background?: boolean } = {}): Promise<HTMLCanvasElement> {
-    if (!this.surface) throw new Error('Chart is not rendered yet');
+    if (!this.surface && !this.vector) throw new Error('Chart is not rendered yet');
     const rootRect = this.root.getBoundingClientRect();
     const plotRect = this.plotEl.getBoundingClientRect();
     const screenDpr = this.dpr;
@@ -491,13 +495,13 @@ export class Chart implements Renderable {
     this.dpr = dpr;
     try {
       this.renderFrame(performance.now() + 1e6, true);
-      g.drawImage(this.gpuCanvas, ox, oy, plotRect.width, plotRect.height);
+      if (this.vector) await this.vector.drawTo(g, ox, oy, plotRect.width, plotRect.height);
+      else g.drawImage(this.gpuCanvas, ox, oy, plotRect.width, plotRect.height);
       g.drawImage(this.overlay, ox, oy, plotRect.width, plotRect.height);
     } finally {
-      if (dpr !== screenDpr) {
-        this.dpr = screenDpr;
-        this.engine.invalidate(this);
-      }
+      this.dpr = screenDpr;
+      // Always redraw: the export frame drew the end state (and, on D3 SVG, canvas text) that the screen must not keep.
+      this.engine.invalidate(this);
     }
     // Title and legend (simplified re-draw of the HTML chrome).
     g.fillStyle = this.theme.textColor;
@@ -599,6 +603,7 @@ export class Chart implements Renderable {
     this.axisHighlight?.destroy();
     for (const p of this.plugins) p.destroy?.();
     this.surface?.destroy();
+    this.vector?.destroy();
     this.root.remove();
   }
 
@@ -606,7 +611,14 @@ export class Chart implements Renderable {
 
   private attachDevice(device: GpuDevice): void {
     this.device = device;
-    this.surface = device.createSurface(this.gpuCanvas);
+    if (isVectorDevice(device)) {
+      // D3 renderers draw marks as SVG elements or on a 2D canvas; the overlay, tooltip and accessibility layers stay as they are.
+      this.vector = device.createVectorRenderer();
+      this.vector.element.setAttribute('aria-hidden', 'true');
+      this.gpuCanvas.replaceWith(this.vector.element);
+    } else this.surface = device.createSurface(this.gpuCanvas);
+    // The renderer in use, for styling and tooling (`[data-renderer="d3-svg"]`).
+    this.root.dataset.renderer = device.type;
     this.grid = new RectMark(device);
     this.axisHighlight = new RectMark(device);
     const r = this.plotEl.getBoundingClientRect();
@@ -619,6 +631,7 @@ export class Chart implements Renderable {
   }
 
   onDeviceChanged(device: GpuDevice): void {
+    if (this.vector) return; // vector devices are never lost
     this.surface?.destroy();
     this.device = device;
     // WebGL surfaces keep a 2D context on the canvas; WebGPU needs a fresh canvas element.
@@ -1146,6 +1159,9 @@ export class Chart implements Renderable {
     const o = this.options;
     const set = (label: string) => {
       if (this.root.getAttribute('aria-label') !== label) this.root.setAttribute('aria-label', label);
+      // Name the data table after the chart, so several charts on a page are told apart.
+      const tableLabel = dataTableLabel(label);
+      if (this.tableEl.getAttribute('aria-label') !== tableLabel) this.tableEl.setAttribute('aria-label', tableLabel);
     };
     this.navCache.clear();
     this.applyA11yChrome();
@@ -1514,16 +1530,24 @@ export class Chart implements Renderable {
   private lastHl: { seriesIndex: number; dataIndex: number } = { seriesIndex: -1, dataIndex: -1 };
 
   renderFrame(now: number, force = false): boolean {
-    if (!this.surface || !this.ctx || this.width <= 0) return false;
+    if ((!this.surface && !this.vector) || !this.ctx || this.width <= 0) return false;
     const ctx = this.ctx;
     const dpr = this.dpr;
     const pw = Math.round(this.width * dpr);
     const ph = Math.round(this.height * dpr);
-    this.surface.resize(pw, ph);
     const highlight = this.highlightUniform(now);
     // `force` renders a one-off export frame: nothing below may tidy away running hand-offs.
     const frame: FrameState = { now, width: this.width, height: this.height, dpr, highlight, exporting: force };
-    const pass = this.surface.beginFrame({ clearColor: [0, 0, 0, 0] });
+    if (this.vector) this.renderVector(this.vector, frame, ctx);
+    else this.renderGpu(this.surface!, frame, ctx, pw, ph);
+    this.renderOverlay(frame, ctx, pw, ph, force);
+    return this.finishFrame(now, force);
+  }
+
+  private renderGpu(surface: GpuSurface, frame: FrameState, ctx: LayoutContext, pw: number, ph: number): void {
+    const dpr = frame.dpr;
+    surface.resize(pw, ph);
+    const pass = surface.beginFrame({ clearColor: [0, 0, 0, 0] });
     pass.setViewport({ x: 0, y: 0, width: pw, height: ph });
     pass.setScissor(null);
     const noHl: FrameState = { ...frame, highlight: [-1, -1, 1, 0] };
@@ -1541,8 +1565,35 @@ export class Chart implements Renderable {
     pass.setScissor(null);
     for (const p of this.plugins) p.drawFront?.(pass, noHl, ctx);
     pass.end();
+  }
 
-    // Overlay.
+  /** D3 renderers: the same layers as `renderGpu`, as keyed vector nodes. */
+  private renderVector(vector: VectorRenderer, frame: FrameState, ctx: LayoutContext): void {
+    const noHl: FrameState = { ...frame, highlight: [-1, -1, 1, 0] };
+    const live = !frame.exporting;
+    const back: SvgNode[] = this.grid ? this.grid.svgNodes(frame.now, undefined, live) : [];
+    for (const p of this.plugins) if (p.svgNodes) back.push(...p.svgNodes(noHl, ctx, 'back'));
+    this.updateAxisHighlight(frame.now);
+    const plot: SvgNode[] = this.axisHighlight && this.cartesian ? this.axisHighlight.svgNodes(frame.now) : [];
+    for (const [type, r] of this.renderers) {
+      if (r.svgNodes) plot.push(...r.svgNodes(frame, ctx));
+      else warnNoVector(type);
+    }
+    for (const p of this.plugins) if (p.svgNodes) plot.push(...p.svgNodes(frame, ctx, 'plot'));
+    const front: SvgNode[] = [];
+    for (const p of this.plugins) if (p.svgNodes) front.push(...p.svgNodes(noHl, ctx, 'front'));
+    let plotClip: VectorScene['plotClip'] = null;
+    if (this.cartesian) {
+      const p = this.cartesian.plot;
+      const m = this.zoom.size ? 0 : 8;
+      plotClip = { x: p.x - m, y: p.y - m, width: p.width + 2 * m, height: p.height + 2 * m };
+    }
+    vector.render({ width: frame.width, height: frame.height, dpr: frame.dpr, back, plot, plotClip, front });
+  }
+
+  private renderOverlay(frame: FrameState, ctx: LayoutContext, pw: number, ph: number, force: boolean): void {
+    const now = frame.now;
+    const dpr = frame.dpr;
     const ov = this.overlay;
     if (ov.width !== pw || ov.height !== ph) {
       ov.width = pw;
@@ -1552,8 +1603,12 @@ export class Chart implements Renderable {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, pw, ph);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Text layer: axes, labels and plugin overlays. D3 SVG draws it as SVG text (on screen; exports keep canvas
+    // text, since an SVG drawn as an image cannot use the page's web fonts); every other renderer uses the overlay.
+    const svgText = !force && this.vector?.renderText ? new SvgContext(g) : null;
+    const t = svgText ? (svgText as unknown as CanvasRenderingContext2D) : g;
     const axesNow = this.displayAxes(now, force);
-    if (axesNow) drawAxes(g, axesNow, this.theme);
+    if (axesNow) drawAxes(t, axesNow, this.theme);
     // During the loading hand-off, labels fade in over the last part, as the marks arrive.
     const ho = this.handoff;
     const hoT = ho ? (now - ho.start) / ho.duration : 1;
@@ -1561,14 +1616,22 @@ export class Chart implements Renderable {
     if (hoT < 1) {
       const a = Math.min(1, Math.max(0, (hoT - 0.6) / 0.4));
       if (a > 0) {
-        const faded = fadedContext(g, a * a * (3 - 2 * a));
+        const faded = fadedContext(t, a * a * (3 - 2 * a));
         for (const r of this.renderers.values()) r.drawOverlay?.(faded, ctx, now);
-        g.globalAlpha = 1;
+        t.globalAlpha = 1;
       }
-    } else for (const r of this.renderers.values()) r.drawOverlay?.(g, ctx, now);
-    for (const p of this.plugins) p.drawOverlay?.(g, ctx, now);
+    } else for (const r of this.renderers.values()) r.drawOverlay?.(t, ctx, now);
+    for (const p of this.plugins) p.drawOverlay?.(t, ctx, now);
+    if (svgText) this.vector!.renderText!(String(svgText));
     this.drawFocusRing(g, now);
-    const spinning = this.drawSpinner(g, now, force) || hoT < 1;
+    this.spinning = this.drawSpinner(g, now, force) || hoT < 1;
+  }
+
+  /** Set by `renderOverlay`: the loading spinner or its hand-off is still running. */
+  private spinning = false;
+
+  private finishFrame(now: number, force: boolean): boolean {
+    const spinning = this.spinning;
 
     let animating = false;
     for (const r of this.renderers.values()) animating ||= r.isAnimating(now);
@@ -1589,6 +1652,13 @@ export class Chart implements Renderable {
 
   private drawAxisHighlight(pass: Parameters<RectMark['draw']>[0], frame: FrameState): void {
     if (!this.axisHighlight || !this.cartesian) return;
+    this.updateAxisHighlight(frame.now);
+    this.axisHighlight.draw(pass, frame);
+  }
+
+  /** Points the axis-highlight mark at the hovered category (band or line). */
+  private updateAxisHighlight(now: number): void {
+    if (!this.axisHighlight || !this.cartesian) return;
     const hov = this.axisHover;
     const items: MarkItem<RectAttrs>[] = [];
     const mode = this.options.axisHighlight?.x;
@@ -1607,8 +1677,7 @@ export class Chart implements Renderable {
         items.push({ key: 'ah', seriesIndex: -1, dataIndex: -1, value: { x: p.x, y: y - a.scale.step() * 0.1, width: p.width, height: band + a.scale.step() * 0.2, color: color as never, radius: 0, corners: 0 } });
       }
     }
-    this.axisHighlight.update(items, { duration: 0, easing: 'linear', stagger: 0 }, frame.now);
-    this.axisHighlight.draw(pass, frame);
+    this.axisHighlight.update(items, { duration: 0, easing: 'linear', stagger: 0 }, now);
   }
 
   private drawFocusRing(g: CanvasRenderingContext2D, now: number): void {
@@ -2306,6 +2375,24 @@ const spokenKeys = (k: string) =>
     .replace(' / ', ' or ');
 
 /** A view of `g` whose drawing is multiplied by `alpha` (also when the drawer sets its own globalAlpha). */
+/**
+ * Accessible name of a chart's data-table group: "Data: " plus the chart's label, kept short.
+ * (A group rather than a landmark region: pages with many charts would otherwise fill the landmark list.)
+ */
+export function dataTableLabel(chartLabel: string): string {
+  const base = chartLabel.replace(/\.$/, '');
+  return `Data: ${base.length > 80 ? `${base.slice(0, 79)}…` : base}`;
+}
+
+const warnedNoVector = new Set<string>();
+
+/** Custom series types draw nothing on the D3 renderers until their renderer implements `svgNodes`; say so once per type. */
+function warnNoVector(type: string): void {
+  if (warnedNoVector.has(type)) return;
+  warnedNoVector.add(type);
+  console.warn(`[rsc-gl] series type "${type}" has no svgNodes(), so it is not drawn by the D3 renderers. Implement svgNodes() on its renderer, or use WebGPU / WebGL2.`);
+}
+
 function fadedContext(g: CanvasRenderingContext2D, alpha: number): CanvasRenderingContext2D {
   g.globalAlpha = alpha;
   const bound = new Map<PropertyKey, unknown>();

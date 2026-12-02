@@ -34,7 +34,7 @@ export default function DecimationDemo() {
       idx = await decimateInWorker(new Float32Array(N).map((_, i) => i), ys.slice(), 'minmax', BUCKETS);
     } else {
       // Reuse the page's shared GPU device (compute is available on WebGPU).
-      const engine = RenderEngine.all().find((e) => e.backend === 'webgpu') ?? RenderEngine.all().find((e) => e.backend);
+      const engine = RenderEngine.all().find((e) => e.backend === 'webgpu') ?? RenderEngine.all().find((e) => e.gpu);
       const device = engine ? await engine.getDevice() : null;
       const r = await gpuMinMaxIndices(device, ys, BUCKETS);
       idx = r.indices;

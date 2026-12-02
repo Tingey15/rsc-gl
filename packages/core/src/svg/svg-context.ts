@@ -2,6 +2,13 @@ import { xml } from './svg';
 
 type Matrix = [number, number, number, number, number, number];
 
+/** Short stable hash (FNV-1a) for ids. */
+function hashString(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36);
+}
+
 const mul = (a: Matrix, b: Matrix): Matrix => [
   a[0] * b[0] + a[2] * b[1],
   a[1] * b[0] + a[3] * b[1],
@@ -31,7 +38,7 @@ interface State {
 export class SvgContext {
   readonly parts: string[] = [];
   private stack: State[] = [];
-  private s: State = { m: [1, 0, 0, 1, 0, 0], font: '12px sans-serif', fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, globalAlpha: 1, textAlign: 'start', textBaseline: 'alphabetic', dash: [] };
+  private s: State = { m: [1, 0, 0, 1, 0, 0], font: '10px sans-serif', fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, globalAlpha: 1, textAlign: 'start', textBaseline: 'alphabetic', dash: [] };
   private path = '';
   private measurer: CanvasRenderingContext2D | null;
 
@@ -179,7 +186,8 @@ export class SvgContext {
   /** Emits an `<image>` by URL (axis thumbnails); `r` rounds the corners. */
   drawImageUrl(url: string, x: number, y: number, w: number, h: number, r = 0) {
     const [px, py] = this.tp(x, y);
-    const id = `rgl-img-${Math.random().toString(36).slice(2, 8)}`;
+    // Same image, place and size give the same id, so redrawn text layers stay identical (and are not re-parsed).
+    const id = `rgl-img-${hashString(`${url}|${px}|${py}|${w}|${h}|${r}`)}`;
     const clip = r > 0 ? `<clipPath id="${id}"><rect x="${px}" y="${py}" width="${w}" height="${h}" rx="${r}"/></clipPath>` : '';
     this.parts.push(`${clip}<image href="${xml(url)}" x="${px}" y="${py}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"${r > 0 ? ` clip-path="url(#${id})"` : ''}${this.alpha()}/>`);
   }

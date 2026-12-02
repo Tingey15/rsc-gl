@@ -1,7 +1,8 @@
 import type { GpuUniforms, PipelineDescriptor } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
-import { paint, roundRectPath } from '../svg/svg';
+import { roundRectPath } from '../svg/svg';
+import { paintAttrs, type SvgNode } from '../svg/nodes';
 import { InstanceMark, QUAD_LAYOUT, lerpColor, lerpN, packColor, type AttributeSpec, type FrameState } from './instance-mark';
 
 /**
@@ -249,22 +250,23 @@ export class RectMark extends InstanceMark<RectAttrs> {
     };
   }
 
-  toSvg(now: number): string {
+  protected override hoverGrowPx(): number {
+    return this.style.hoverGrow;
+  }
+
+  protected override svgShape(r: RectAttrs, grow: number): Omit<SvgNode, 'key'> | null {
+    if (r.color[3] <= 0.002 || r.width === 0 || r.height === 0) return null;
     const sw = this.style.strokeWidth;
-    return this.snapshot(now)
-      .map(({ state: r }) => {
-        if (r.color[3] <= 0.002 || r.width === 0 || r.height === 0) return '';
-        const x = Math.min(r.x, r.x + r.width);
-        const y = Math.min(r.y, r.y + r.height);
-        const w = Math.abs(r.width);
-        const h = Math.abs(r.height);
-        const rad = Math.min(r.radius, w / 2, h / 2);
-        const k = r.corners;
-        const radii: [number, number, number, number] = [k & 1 ? rad : 0, k & 2 ? rad : 0, k & 4 ? rad : 0, k & 8 ? rad : 0];
-        const stroke = sw > 0 && this.style.strokeColor[3] > 0 ? ` ${paint('stroke', this.style.strokeColor)} stroke-width="${sw}"` : '';
-        return `<path d="${roundRectPath(x, y, w, h, radii)}" ${paint('fill', r.color, this.opacity)}${stroke}/>`;
-      })
-      .join('');
+    const x = Math.min(r.x, r.x + r.width) - grow;
+    const y = Math.min(r.y, r.y + r.height) - grow;
+    const w = Math.abs(r.width) + grow * 2;
+    const h = Math.abs(r.height) + grow * 2;
+    const rad = Math.min(r.radius, w / 2, h / 2);
+    const k = r.corners;
+    const radii: [number, number, number, number] = [k & 1 ? rad : 0, k & 2 ? rad : 0, k & 4 ? rad : 0, k & 8 ? rad : 0];
+    const attrs: Record<string, string | number> = { d: roundRectPath(x, y, w, h, radii), ...paintAttrs('fill', r.color, this.opacity) };
+    if (sw > 0 && this.style.strokeColor[3] > 0) Object.assign(attrs, paintAttrs('stroke', this.style.strokeColor), { 'stroke-width': sw });
+    return { tag: 'path', attrs };
   }
 
   protected setUniforms(u: GpuUniforms, _frame: FrameState): void {

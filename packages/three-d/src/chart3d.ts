@@ -22,6 +22,10 @@ import {
   type Renderable,
   type RenderEngineOptions,
   type TransitionOptions,
+  D3_UNSUPPORTED_TITLE,
+  isVectorDevice,
+  unsupportedNotice,
+  dataTableLabel,
 } from '@rsc-gl/core';
 import { lookAt, multiply, perspective, project, type Mat4, type Vec3 } from './math';
 import { BoxMark, Lines3D, SpriteMark, SurfaceMark, TextMark3D, type BoxAttrs, type Frame3D, type Label3D, type SpriteAttrs } from './marks3d';
@@ -209,6 +213,9 @@ const toPacked = (css: string, scheme: 'light' | 'dark', alpha = 1) => {
   return packColor([c[0], c[1], c[2], c[3] * alpha]);
 };
 
+/** Shown (and exported) by 3D charts on the D3 renderers. */
+const UNSUPPORTED_DETAIL = '3D charts need WebGPU or WebGL2.';
+
 /**
  * A 3D chart bound to a DOM container. Shares the page-wide GPU device with
  * 2D charts through the render engine.
@@ -269,6 +276,8 @@ export class Chart3D implements Renderable {
   private drawn = false;
   /** The GPU device could not be created; `ready()` settles instead of waiting. */
   private deviceFailed = false;
+  /** On a D3 renderer: the chart shows (and exports) a notice instead of drawing. */
+  private unsupported = false;
   private readyWaiters: (() => void)[] = [];
   /** Keyboard navigation groups, cached per layout. */
   private groupCache: { lists: number[][]; group: Int32Array; pos: Int32Array } | null = null;
@@ -338,7 +347,7 @@ export class Chart3D implements Renderable {
     this.liveRegion.setAttribute('aria-live', 'polite');
     this.summaryEl = el('rgl-sr', 'summary');
     this.tableEl = el('rgl-sr', 'table');
-    this.tableEl.setAttribute('role', 'region');
+    this.tableEl.setAttribute('role', 'group');
     this.tableEl.setAttribute('aria-label', 'Chart data');
     this.helpEl = el('rgl-panel', 'help');
     this.helpEl.hidden = true;
@@ -388,7 +397,15 @@ export class Chart3D implements Renderable {
       .then((d) => {
         if (this.destroyed) return;
         this.device = d;
-        this.surface = d.createSurface(this.canvas);
+        this.root.dataset.renderer = d.type;
+        // The D3 renderers draw 2D vector marks only: show a notice instead of a surface, but still lay the data
+        // out (on the CPU, nothing is drawn) so the description, data table and keyboard announcements keep working.
+        this.unsupported = isVectorDevice(d);
+        if (this.unsupported) {
+          this.root.append(unsupportedNotice(this.root.ownerDocument, D3_UNSUPPORTED_TITLE, UNSUPPORTED_DETAIL));
+          this.canvas.hidden = true;
+          this.overlay.hidden = true;
+        } else this.surface = d.createSurface(this.canvas);
         this.boxes = new BoxMark(d);
         this.sprites = new SpriteMark(d);
         this.surfaceMark = new SurfaceMark(d);
@@ -398,6 +415,10 @@ export class Chart3D implements Renderable {
         this.text = new TextMark3D(d, atlas());
         this.resize();
         this.layout();
+        if (this.unsupported) {
+          this.deviceFailed = true;
+          this.settleReady();
+        }
       })
       .catch((e) => {
         // Nothing will ever draw: settle `ready()` rather than leave callers waiting.
@@ -433,6 +454,7 @@ export class Chart3D implements Renderable {
    */
   async toCanvas(options: { pixelRatio?: number; background?: boolean } = {}): Promise<HTMLCanvasElement> {
     if (this.destroyed) throw new Error('Chart is destroyed');
+    if (this.unsupported) return this.noticeCanvas(options);
     if (!this.surface || !this.device || this.width <= 0) throw new Error('Chart is not rendered yet');
     const screenDpr = this.dpr;
     const want = options.pixelRatio && options.pixelRatio > 0 ? options.pixelRatio : screenDpr;
@@ -459,6 +481,30 @@ export class Chart3D implements Renderable {
       this.dpr = screenDpr;
       this.engine.invalidate(this);
     }
+    return out;
+  }
+
+  /** Image exports on a D3 renderer: the same notice the chart shows, so exported dashboards say why the 3D card is empty. */
+  private noticeCanvas(options: { pixelRatio?: number; background?: boolean }): HTMLCanvasElement {
+    const r = this.root.getBoundingClientRect();
+    const dpr = options.pixelRatio && options.pixelRatio > 0 ? options.pixelRatio : window.devicePixelRatio || 1;
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(r.width * dpr));
+    out.height = Math.max(1, Math.round(r.height * dpr));
+    const g = out.getContext('2d')!;
+    g.scale(dpr, dpr);
+    if (options.background !== false) {
+      g.fillStyle = this.theme.scheme === 'dark' ? '#1c1c21' : '#f7f7fa';
+      g.fillRect(0, 0, r.width, r.height);
+    }
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = this.theme.textColor;
+    g.font = `600 14px ${this.theme.fontFamily}`;
+    g.fillText(D3_UNSUPPORTED_TITLE, r.width / 2, r.height / 2 - 10);
+    g.globalAlpha = 0.7;
+    g.font = `13px ${this.theme.fontFamily}`;
+    g.fillText(UNSUPPORTED_DETAIL, r.width / 2, r.height / 2 + 10);
     return out;
   }
 
@@ -874,7 +920,9 @@ export class Chart3D implements Renderable {
     this.lastGridSide = '';
     this.first = false;
     this.laidOut = true;
-    this.root.setAttribute('aria-label', o.description ?? `3D ${TYPE_NAMES_3D[o.type] ?? o.type} chart`);
+    const label = o.description ?? `3D ${TYPE_NAMES_3D[o.type] ?? o.type} chart`;
+    this.root.setAttribute('aria-label', label);
+    this.tableEl.setAttribute('aria-label', dataTableLabel(label));
     if (this.focusItem !== null && this.focusItem >= this.items.length) this.focusItem = null;
     this.scheduleA11y();
     this.engine.invalidate(this);

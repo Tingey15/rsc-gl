@@ -5,40 +5,10 @@ export const xml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 
 const n = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
 
-/** fill="rgb(..)" fill-opacity=".." for an RGBA color (straight alpha). */
-export function paint(attr: 'fill' | 'stroke', c: readonly number[], alpha = 1): string {
-  const a = (c[3] ?? 1) * alpha;
-  return `${attr}="rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})"${a < 1 ? ` ${attr}-opacity="${n(a)}"` : ''}`;
-}
-
 /** Rectangle path with per-corner radii [tl, tr, br, bl]. */
 export function roundRectPath(x: number, y: number, w: number, h: number, r: [number, number, number, number]): string {
   const [tl, tr, br, bl] = r.map((v) => Math.max(0, Math.min(v, w / 2, h / 2)));
   return `M${n(x + tl)},${n(y)}H${n(x + w - tr)}${tr ? `A${n(tr)},${n(tr)} 0 0 1 ${n(x + w)},${n(y + tr)}` : ''}V${n(y + h - br)}${br ? `A${n(br)},${n(br)} 0 0 1 ${n(x + w - br)},${n(y + h)}` : ''}H${n(x + bl)}${bl ? `A${n(bl)},${n(bl)} 0 0 1 ${n(x)},${n(y + h - bl)}` : ''}V${n(y + tl)}${tl ? `A${n(tl)},${n(tl)} 0 0 1 ${n(x + tl)},${n(y)}` : ''}Z`;
-}
-
-const pt = (cx: number, cy: number, r: number, a: number) => `${n(cx + Math.sin(a) * r)},${n(cy - Math.cos(a) * r)}`;
-
-/** Annular sector (angles: 0 at 12 o'clock, clockwise). */
-export function arcPath(cx: number, cy: number, inner: number, outer: number, a0: number, a1: number, padPx = 0): string {
-  const sweep = a1 - a0;
-  if (sweep <= 0 || outer <= 0) return '';
-  if (sweep >= Math.PI * 2 - 1e-6) {
-    const ring = (r: number) => `M${pt(cx, cy, r, 0)}A${n(r)},${n(r)} 0 1 1 ${pt(cx, cy, r, Math.PI)}A${n(r)},${n(r)} 0 1 1 ${pt(cx, cy, r, 0)}Z`;
-    return ring(outer) + (inner > 0 ? ring(inner) : '');
-  }
-  const po = padPx / 2 / outer;
-  const pi = inner > 0 ? padPx / 2 / inner : 0;
-  const o0 = a0 + Math.min(po, sweep / 2);
-  const o1 = a1 - Math.min(po, sweep / 2);
-  const large = o1 - o0 > Math.PI ? 1 : 0;
-  let d = `M${pt(cx, cy, outer, o0)}A${n(outer)},${n(outer)} 0 ${large} 1 ${pt(cx, cy, outer, o1)}`;
-  if (inner > 0) {
-    const i0 = a0 + Math.min(pi, sweep / 2);
-    const i1 = a1 - Math.min(pi, sweep / 2);
-    d += `L${pt(cx, cy, inner, i1)}A${n(inner)},${n(inner)} 0 ${i1 - i0 > Math.PI ? 1 : 0} 0 ${pt(cx, cy, inner, i0)}`;
-  } else d += `L${n(cx)},${n(cy)}`;
-  return `${d}Z`;
 }
 
 /** SVG path for a symbol of diameter `size` centered at (x, y). Shape ids match the GPU shader. */

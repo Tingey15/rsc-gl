@@ -1,7 +1,9 @@
 import type { GpuUniforms, PipelineDescriptor } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
-import { arcPath, paint } from '../svg/svg';
+import { arc as d3Arc } from 'd3-shape';
+import { pathRound } from 'd3-path';
+import { paintAttrs, type SvgNode } from '../svg/nodes';
 import { InstanceMark, QUAD_LAYOUT, lerpColor, lerpN, packColor, type AttributeSpec, type FrameState } from './instance-mark';
 
 /**
@@ -231,14 +233,46 @@ export class ArcMark extends InstanceMark<ArcAttrs> {
     };
   }
 
-  toSvg(now: number): string {
-    return this.snapshot(now)
-      .map(({ state: a }) => (a.color[3] <= 0.002 ? '' : `<path d="${arcPath(a.cx, a.cy, a.innerRadius, a.outerRadius, a.startAngle, a.endAngle, this.padding)}" ${paint('fill', a.color, this.opacity)} fill-rule="evenodd"/>`))
-      .join('');
+  protected override hoverGrowPx(): number {
+    return this.hoverGrow;
+  }
+
+  protected override svgShape(a: ArcAttrs, grow: number): Omit<SvgNode, 'key'> | null {
+    if (a.color[3] <= 0.002 || a.endAngle <= a.startAngle || a.outerRadius <= 0) return null;
+    return { tag: 'path', attrs: { d: arcD(a.cx, a.cy, a.innerRadius, a.outerRadius + grow, a.startAngle, a.endAngle, this.padding, this.cornerRadius), ...paintAttrs('fill', a.color, this.opacity), 'fill-rule': 'evenodd' } };
   }
 
   protected setUniforms(u: GpuUniforms, _frame: FrameState): void {
     u.set('style', [this.padding, this.cornerRadius, 0, 0]);
     u.set('hover', [this.hoverGrow, 0, 0, 0]);
   }
+}
+
+interface ArcDatum {
+  innerRadius: number;
+  outerRadius: number;
+  startAngle: number;
+  endAngle: number;
+  padAngle: number;
+}
+
+/** Pad radius for the d3 arc generator: a pad angle of `px / PAD_RADIUS` leaves a constant `px` gap with parallel edges, as the shader does. */
+const PAD_RADIUS = 100;
+const arcShape = d3Arc<ArcDatum>().padRadius(PAD_RADIUS);
+
+/**
+ * SVG path of an annular sector centered at (cx, cy), built with d3-shape's arc
+ * generator so padding (a constant gap) and rounded corners match the GPU shape.
+ * Angles: 0 at 12 o'clock, clockwise.
+ */
+export function arcD(cx: number, cy: number, inner: number, outer: number, a0: number, a1: number, padPx: number, corner: number): string {
+  const p = pathRound(2);
+  const offset = {
+    moveTo: (x: number, y: number) => p.moveTo(x + cx, y + cy),
+    lineTo: (x: number, y: number) => p.lineTo(x + cx, y + cy),
+    arc: (x: number, y: number, r: number, s: number, e: number, ccw?: boolean) => p.arc(x + cx, y + cy, r, s, e, ccw),
+    closePath: () => p.closePath(),
+  };
+  arcShape.cornerRadius(Math.max(0, corner)).context(offset as unknown as CanvasRenderingContext2D)({ innerRadius: Math.max(0, inner), outerRadius: outer, startAngle: a0, endAngle: a1, padAngle: Math.max(0, padPx) / PAD_RADIUS });
+  return p.toString();
 }

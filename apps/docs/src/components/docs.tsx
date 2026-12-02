@@ -1,15 +1,25 @@
-import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
+import { isD3Backend } from '@rsc-gl/core';
+import { createContext, Fragment, useContext, useEffect, useId, useState, type ReactNode } from 'react';
 import { highlight } from './highlight';
 
 /* ------------------------------------------------------------------ site settings */
 
+/** Renderer choice in the header: automatic (best GPU), a GPU backend, or a D3 renderer. */
+export type SiteBackend = 'auto' | 'webgpu' | 'webgl2' | 'd3-svg' | 'd3-canvas';
+
+export const isD3 = isD3Backend;
+
+export const BACKEND_LABELS: Record<SiteBackend, string> = { auto: 'Auto', webgpu: 'WebGPU', webgl2: 'WebGL2', 'd3-svg': 'D3 SVG', 'd3-canvas': 'D3 Canvas' };
+
 export interface SiteSettings {
   scheme: 'light' | 'dark';
-  backend: 'auto' | 'webgpu' | 'webgl2';
+  backend: SiteBackend;
   setScheme(s: 'light' | 'dark'): void;
-  setBackend(b: 'auto' | 'webgpu' | 'webgl2'): void;
+  setBackend(b: SiteBackend): void;
   activeBackend: string | null;
   reportBackend(b: string): void;
+  /** Set on pages whose demos need a GPU: why the D3 renderers cannot show them. */
+  gpuOnly?: string;
 }
 
 export const SiteContext = createContext<SiteSettings>(null as never);
@@ -25,8 +35,25 @@ export function Page({ title, lede, children }: { title: string; lede?: ReactNod
     <article>
       <h1>{title}</h1>
       {lede && <p className="lede">{lede}</p>}
+      <GpuOnlyNotice />
       {children}
     </article>
+  );
+}
+
+/** On D3 renderers, pages whose demos need a GPU say so, with a way back to a GPU renderer. */
+function GpuOnlyNotice() {
+  const { backend, gpuOnly, setBackend } = useSite();
+  if (!gpuOnly || !isD3(backend)) return null;
+  return (
+    <div className="callout gpu-only" data-kind="warning" role="note">
+      <p>
+        <strong>D3 does not support this.</strong> {gpuOnly}
+      </p>
+      <button className="btn" data-primary onClick={() => setBackend('auto')}>
+        Switch to Auto
+      </button>
+    </div>
   );
 }
 
@@ -41,7 +68,7 @@ export function H2({ children, id }: { children: string; id?: string }) {
   return (
     <h2 id={s} data-toc>
       {children}
-      <a className="anchor" href={`#${s}`} aria-hidden>
+      <a className="anchor" href={`#${s}`} aria-hidden tabIndex={-1}>
         #
       </a>
     </h2>
@@ -115,7 +142,7 @@ export function Demo({
         )}
       </div>
       {code && open && (
-        <pre className="code">
+        <pre className="code" tabIndex={0}>
           <code>{highlight(clean)}</code>
         </pre>
       )}
@@ -205,6 +232,7 @@ export function Playground<K extends Record<string, Knob>>({
   const [values, setValues] = useState(() => Object.fromEntries(Object.entries(knobs).map(([k, v]) => [k, v.value])) as { [P in keyof K]: K[P]['value'] });
   const set = (k: string, v: unknown) => setValues((prev) => ({ ...prev, [k]: v }));
   const [replay, setReplay] = useState(0);
+  const uid = useId();
   return (
     <div className="demo">
       <div className="playground">
@@ -217,16 +245,16 @@ export function Playground<K extends Record<string, Knob>>({
             <div className="knob" key={k}>
               {knob.kind === 'range' && (
                 <>
-                  <label>
+                  <label htmlFor={`${uid}-${k}`}>
                     {knob.label} <span>{String(values[k])}</span>
                   </label>
-                  <input type="range" min={knob.min} max={knob.max} step={knob.step ?? 1} value={values[k] as number} onChange={(e) => set(k, Number(e.target.value))} />
+                  <input id={`${uid}-${k}`} type="range" min={knob.min} max={knob.max} step={knob.step ?? 1} value={values[k] as number} onChange={(e) => set(k, Number(e.target.value))} />
                 </>
               )}
               {knob.kind === 'select' && (
                 <>
-                  <label>{knob.label}</label>
-                  <select value={values[k] as string} onChange={(e) => set(k, e.target.value)}>
+                  <label htmlFor={`${uid}-${k}`}>{knob.label}</label>
+                  <select id={`${uid}-${k}`} value={values[k] as string} onChange={(e) => set(k, e.target.value)}>
                     {knob.options.map((o) => (
                       <option key={o}>{o}</option>
                     ))}
@@ -243,7 +271,7 @@ export function Playground<K extends Record<string, Knob>>({
           ))}
         </div>
       </div>
-      <pre className="code">
+      <pre className="code" tabIndex={0}>
         <code>{highlight(code(values))}</code>
       </pre>
     </div>

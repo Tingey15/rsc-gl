@@ -4,7 +4,8 @@ import { EASING_ID, ease, localProgress, type TransitionOptions } from '../anima
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
 import { packColor, type FrameState } from './instance-mark';
 import { morphSource } from './morph-source';
-import { paint, trianglesPath } from '../svg/svg';
+import { num, trianglesPath } from '../svg/svg';
+import { hlFade, NO_HIGHLIGHT, nodesToString, paintAttrs, type HighlightState, type SvgNode } from '../svg/nodes';
 
 /**
  * A keyed triangle mesh (funnels, ribbons, radar fills, map regions…).
@@ -29,6 +30,8 @@ interface Live {
   colorFrom: [number, number, number, number];
   delay: number;
   exiting: boolean;
+  /** Last vector node of a settled mesh (see `svgNodes`). */
+  svg?: { fade: number; opacity: number; live: boolean; node: SvgNode | null };
 }
 
 const STRIDE = 9; // to(2) from(2) colorTo colorFrom key(2) delay
@@ -185,11 +188,49 @@ export class MeshMark {
     return this.transition.duration > 0 && now - this.start < this.transition.duration;
   }
 
+  private static ids = 0;
+  /** Prefix that keeps this mark's vector node keys apart from other marks'. */
+  readonly markId = `mesh${++MeshMark.ids}`;
+
+  /**
+   * Current on-screen state as vector nodes. The export shows the final shapes;
+   * `live` (the D3 renderer) also draws exiting items collapsing, fades colors
+   * the way the shader does, and drops exited items once they finish.
+   */
+  svgNodes(now: number, hl: HighlightState = NO_HIGHLIGHT, live = false): SvgNode[] {
+    if (live && !this.isAnimating(now) && this.live.some((l) => l.exiting)) {
+      this.live = this.live.filter((l) => !l.exiting);
+      this.byKey = new Map(this.live.map((l) => [l.item.key, l]));
+      this.dirty = true;
+    }
+    const out: SvgNode[] = [];
+    for (const l of this.live) {
+      if (!live && l.exiting) continue;
+      const t = this.progress(now, l.delay);
+      const fade = hlFade(hl, l.item.seriesIndex, l.item.dataIndex);
+      const c = l.svg;
+      // Settled meshes keep their node: rebuilding a large triangle path every frame is the costly part.
+      if (t >= 1 && c && c.fade === fade && c.opacity === this.opacity && c.live === live) {
+        if (c.node) out.push(c.node);
+        continue;
+      }
+      const c0 = l.colorFrom;
+      const c1 = l.item.color;
+      const color = live ? [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, c0[3] + (c1[3] - c0[3]) * t] : c1;
+      let node: SvgNode | null = null;
+      if (color[3] > 0.002) {
+        const attrs: Record<string, string | number> = { d: trianglesPath(t >= 1 ? l.to : lerpArr(l.from, l.to, t)), ...paintAttrs('fill', color, this.opacity) };
+        if (fade < 1) attrs.opacity = num(fade);
+        node = { key: `${this.markId}:${l.item.key}`, tag: 'path', attrs };
+        out.push(node);
+      }
+      l.svg = t >= 1 ? { fade, opacity: this.opacity, live, node } : undefined;
+    }
+    return out;
+  }
+
   toSvg(now: number): string {
-    return this.live
-      .filter((l) => !l.exiting && l.item.color[3] > 0.002)
-      .map((l) => `<path d="${trianglesPath(lerpArr(l.from, l.to, this.progress(now, l.delay)))}" ${paint('fill', l.item.color, this.opacity)}/>`)
-      .join('');
+    return nodesToString(this.svgNodes(now));
   }
 
   private ensure(): void {

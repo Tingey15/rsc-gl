@@ -1,4 +1,5 @@
 import { createDevice, type BackendType, type GpuBackend, type GpuDevice } from '@rsc-gl/gpu';
+import { isVectorDevice } from './vector';
 
 /** Anything the engine can schedule frames for (2D charts, 3D scenes, custom layers). */
 export interface Renderable {
@@ -71,6 +72,16 @@ export class RenderEngine {
 
   get backend(): BackendType | null {
     return this.device?.type ?? null;
+  }
+
+  /** True once the engine holds a GPU device (WebGPU or WebGL2), false for the D3 renderers. */
+  get gpu(): boolean {
+    return !!this.device && !isVectorDevice(this.device);
+  }
+
+  /** Charts and scenes currently drawing through this engine (engines outlive their charts). */
+  get size(): number {
+    return this.members.size;
   }
 
   private handleLoss(reason: string): void {

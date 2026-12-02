@@ -5,9 +5,10 @@ export default function Gauges() {
   const scheme = useDemoScheme();
   return (
     <div className="row">
-      <Gauge value={72} text={({ value }) => `${value}%`} colorScheme={scheme} height={180} />
-      <Gauge value={38} startAngle={0} endAngle={360} innerRadius="80%" color="#e0663b" colorScheme={scheme} height={180} />
+      <Gauge label="Storage used" value={72} text={({ value }) => `${value}%`} colorScheme={scheme} height={180} />
+      <Gauge label="Tasks complete" value={38} startAngle={0} endAngle={360} innerRadius="80%" color="#e0663b" colorScheme={scheme} height={180} />
       <Gauge
+        label="Net promoter score"
         value={0.86}
         valueMax={1}
         startAngle={-90}

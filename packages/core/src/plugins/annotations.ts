@@ -382,6 +382,17 @@ export function annotationsPlugin(options: AnnotationsPluginOptions = {}): Chart
     isAnimating(now) {
       return lines.some((l) => l.isAnimating(now)) || pathLines.some((l) => l.isAnimating(now));
     },
+    svgNodes(frame, _ctx, layer) {
+      if (layer !== 'plot') return [];
+      const live = !frame.exporting;
+      const hl = chart?.highlightedSeriesIndex ?? null;
+      const nodes = pathLines.flatMap((l) => l.svgNodes(frame.now, 1, live));
+      lines.forEach((l, i) => {
+        const only = hoverOnly[i];
+        if (only === null || only === undefined || only === hl) nodes.push(...l.svgNodes(frame.now, 1, live));
+      });
+      return nodes;
+    },
     toSvg(now, layer) {
       return layer === 'front' ? [...pathLines, ...lines].map((l) => l.toSvg(now)).join('') : '';
     },

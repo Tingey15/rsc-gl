@@ -133,6 +133,7 @@ export default function DashboardDemo() {
         </Card>
         <Card title="Quota attainment" sub="Revenue vs target (prior period + 8%)">
           <Gauge
+            label="Quota attainment"
             value={Math.min(150, d.quota)}
             valueMax={150}
             text={() => `${d.quota}%`}

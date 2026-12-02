@@ -29,7 +29,7 @@ import SvgExportSrc from '../demos/more/SvgExportDemo.tsx?raw';
 import DecimationDemo from '../demos/more/DecimationDemo';
 import DecimationSrc from '../demos/more/DecimationDemo.tsx?raw';
 import api from '../generated/api.json';
-import { Callout, Demo, H2, Page, useSite, inline } from '../components/docs';
+import { BACKEND_LABELS, Callout, Demo, H2, Page, useSite, inline, type SiteBackend } from '../components/docs';
 import { CodeBlock } from '../components/highlight';
 
 export function MorphPage() {
@@ -101,12 +101,12 @@ export function GeneratedApiPage() {
   const list = (api.interfaces as ApiInterface[]).filter((i) => !q || i.name.toLowerCase().includes(q.toLowerCase()) || i.props.some((p) => p.name.toLowerCase().includes(q.toLowerCase())));
   return (
     <Page title="Generated API reference" lede={`Extracted from the TypeScript sources by scripts/gen-api.mjs (${api.interfaces.length} interfaces). Regenerate with npm run gen:api.`}>
-      <input className="search" style={{ width: 320, maxWidth: '100%', display: 'block', marginBottom: 16 }} placeholder="Filter interfaces or props…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <input className="search" style={{ width: 320, maxWidth: '100%', display: 'block', marginBottom: 16 }} placeholder="Filter interfaces or props…" aria-label="Filter interfaces or props" value={q} onChange={(e) => setQ(e.target.value)} />
       {list.map((i) => (
         <section key={`${i.package}:${i.name}`}>
-          <h3 id={i.name} data-toc data-level="3">
+          <h2 id={i.name} className="api-heading" data-toc data-level="3">
             {i.name} <span className="badge">{i.package}</span>
-          </h3>
+          </h2>
           {i.extends && (
             <p style={{ margin: '4px 0', color: 'var(--muted)', fontSize: 13 }}>
               extends <code>{i.extends}</code>
@@ -237,13 +237,13 @@ export function SelfTestPage() {
 
   const passed = Object.values(results).filter((r) => r.ok).length;
   return (
-    <Page title="Rendering self-test" lede="Renders every chart type on the active GPU backend, reads the pixels back, and checks the vector export. Switch the backend in the top bar and re-run.">
+    <Page title="Rendering self-test" lede="Renders every chart type with the active renderer (WebGPU, WebGL2, D3 SVG or D3 Canvas), reads the pixels back, and checks the vector export. Switch the renderer in the top bar and re-run.">
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12 }}>
         <button className="btn" data-primary onClick={run} disabled={running}>
           {running ? 'Running…' : 'Run self-test'}
         </button>
         <span className="pill" data-ok={passed === list.length} data-testid="selftest-summary">
-          {activeBackend?.toUpperCase() ?? 'GPU'}: {passed}/{list.length} passed
+          {activeBackend ? (BACKEND_LABELS[activeBackend as SiteBackend] ?? activeBackend) : 'Renderer'}: {passed}/{list.length} passed
         </span>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>

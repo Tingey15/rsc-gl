@@ -3,7 +3,8 @@ import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
 import type { FrameState } from './instance-mark';
 import { morphSource, scatter01, type MorphPathPlan } from './morph-source';
-import { nextId, num, paint, polyline } from '../svg/svg';
+import { nextId, num, polyline } from '../svg/svg';
+import { nodesToString, paintAttrs, type SvgGradient, type SvgNode } from '../svg/nodes';
 
 /** A vertex of a path-like mark (line / area). */
 export interface PathPoint {
@@ -364,6 +365,9 @@ abstract class PathMarkBase {
   clip: PathClip = { x0: -1e9, x1: 1e9, y0: -1e9, y1: 1e9 };
   /** Series (`ResolvedSeries.index`) this path draws; lets it start on that series' spinner arc after loading. */
   morphSeries?: number;
+  private static ids = 0;
+  /** Prefix that keeps this mark's vector node keys apart from other marks'. */
+  readonly markId = `p${++PathMarkBase.ids}`;
 
   constructor(protected device: GpuDevice) {}
 
@@ -425,20 +429,32 @@ abstract class PathMarkBase {
 export class LineMark extends PathMarkBase {
   style: LineStyle = { color: [0, 0, 0, 1], width: 2, dash: [], alternateDash: [2, 3], opacity: 1 };
 
-  /** Vector export: one path per run of defined points (split where the dash style changes). */
-  toSvg(now: number, fade = 1): string {
+  /**
+   * On-screen state as vector nodes: one path per run of defined points (split
+   * where the dash style changes). `live` (the D3 renderer) also applies the
+   * clip rectangle and the post-loading ink fade, as the shader does.
+   */
+  svgNodes(now: number, fade = 1, live = false): SvgNode[] {
     const pts = this.state.points;
-    if (pts.length < 2) return '';
+    if (pts.length < 2) return [];
     const cur = this.state.current(now);
-    const out: string[] = [];
+    const alpha = this.style.opacity * fade * (live ? this.state.morphAlpha(now) : 1);
+    const out: SvgNode[] = [];
     let run: { x: number; y: number }[] = [];
     let alt = false;
     const flush = () => {
       if (run.length > 1) {
         const dash = alt ? this.style.alternateDash : this.style.dash;
-        out.push(
-          `<path d="${polyline(run)}" fill="none" ${paint('stroke', this.style.color, this.style.opacity * fade)} stroke-width="${num(this.style.width)}" stroke-linecap="round" stroke-linejoin="round"${dash.length ? ` stroke-dasharray="${dash.join(' ')}"` : ''}/>`,
-        );
+        const attrs: Record<string, string | number> = {
+          d: polyline(run),
+          fill: 'none',
+          ...paintAttrs('stroke', this.style.color, alpha),
+          'stroke-width': num(this.style.width),
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        };
+        if (dash.length) attrs['stroke-dasharray'] = dash.join(' ');
+        out.push({ key: `${this.markId}:${out.length}`, tag: 'path', attrs, clip: live ? this.clip : undefined });
       }
       run = [];
     };
@@ -452,7 +468,12 @@ export class LineMark extends PathMarkBase {
       run.push({ x: cur[i].x, y: cur[i].y });
     });
     flush();
-    return out.join('');
+    return out;
+  }
+
+  /** Vector export. */
+  toSvg(now: number, fade = 1): string {
+    return nodesToString(this.svgNodes(now, fade));
   }
   private quad: GpuBuffer | null = null;
   private segmentCount = 0;
@@ -622,33 +643,42 @@ export interface AreaStyle {
 export class AreaMark extends PathMarkBase {
   style: AreaStyle = { color: [0, 0, 0, 0.5], opacity: 1 };
 
-  toSvg(now: number, fade = 1): string {
+  private gradientId = '';
+
+  /** On-screen state as vector nodes: one closed path per run of defined points (see `LineMark.svgNodes`). */
+  svgNodes(now: number, fade = 1, live = false): SvgNode[] {
     const pts = this.state.points;
-    if (pts.length < 2) return '';
+    if (pts.length < 2) return [];
     const cur = this.state.current(now);
-    let fill = paint('fill', this.style.color, this.style.opacity * fade);
-    let defs = '';
+    const alpha = this.style.opacity * fade * (live ? this.state.morphAlpha(now) : 1);
+    let fill = paintAttrs('fill', this.style.color, alpha);
+    let gradient: SvgGradient | undefined;
     if (this.style.color2) {
-      const id = nextId('rgl-g');
+      // Live renderers keep one gradient per area; each export gets a fresh id so documents that combine exports never clash.
+      const id = live ? (this.gradientId ||= nextId('rgl-g')) : nextId('rgl-g');
       const [y0, y1] = this.style.gradientY ?? [0, 1];
-      const stop = (c: readonly number[], off: number) =>
-        `<stop offset="${off}" stop-color="rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})" stop-opacity="${num((c[3] ?? 1) * this.style.opacity * fade)}"/>`;
-      defs = `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" y1="${num(y0)}" x2="0" y2="${num(y1)}">${stop(this.style.color, 0)}${stop(this.style.color2, 1)}</linearGradient></defs>`;
-      fill = `fill="url(#${id})"`;
+      const stop = (c: readonly number[], offset: number) => ({ offset, color: `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`, opacity: (c[3] ?? 1) * alpha });
+      gradient = { id, x1: 0, y1: y0, x2: 0, y2: y1, stops: [stop(this.style.color, 0), stop(this.style.color2, 1)] };
+      fill = { fill: `url(#${id})` };
     }
-    const out: string[] = [];
+    const out: SvgNode[] = [];
     let run: number[] = [];
     const flush = () => {
       if (run.length > 1) {
         const top = run.map((i) => ({ x: cur[i].x, y: cur[i].y }));
         const bottom = run.map((i) => ({ x: cur[i].x, y: cur[i].y0 })).reverse();
-        out.push(`<path d="${polyline([...top, ...bottom])}Z" ${fill}/>`);
+        // The gradient is defined once, with the first run.
+        out.push({ key: `${this.markId}:${out.length}`, tag: 'path', attrs: { d: `${polyline([...top, ...bottom])}Z`, ...fill }, gradient: out.length ? undefined : gradient, clip: live ? this.clip : undefined });
       }
       run = [];
     };
     pts.forEach((p, i) => (p.defined === false ? flush() : run.push(i)));
     flush();
-    return defs + out.join('');
+    return out;
+  }
+
+  toSvg(now: number, fade = 1): string {
+    return nodesToString(this.svgNodes(now, fade));
   }
   private runs: Array<[number, number]> = [];
 

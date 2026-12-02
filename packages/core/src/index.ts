@@ -1,4 +1,4 @@
-export { Chart, type ChartConfig } from './chart/chart';
+export { Chart, dataTableLabel, type ChartConfig } from './chart/chart';
 export type { ChartPlugin, PlotPoint } from './chart/plugin';
 export * from './plugins/index';
 export { trend, polyfit } from './data/regression';
@@ -8,6 +8,9 @@ export { gpuMinMaxIndices, decimateInWorker } from './data/offload';
 export { GlyphAtlas, type Glyph } from './text/glyph-atlas';
 export { SvgContext } from './svg/svg-context';
 export { RenderEngine, type Renderable, type RenderEngineOptions } from './engine/render-engine';
+export { isD3Backend, isVectorDevice, type VectorDevice, type VectorRenderer, type VectorScene } from './engine/vector';
+export { hlFade, hlMatch, nodesToString, NO_HIGHLIGHT, type HighlightState, type SvgGradient, type SvgNode } from './svg/nodes';
+export { D3_UNSUPPORTED_TITLE, unsupportedNotice } from './components/unsupported';
 export * from './types';
 
 // Series definitions (import only what you use).

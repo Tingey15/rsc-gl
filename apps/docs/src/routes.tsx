@@ -28,6 +28,7 @@ const dashboardModule = () => import('./pages/Dashboard');
 const twoToThreeModule = () => import('./pages/TwoToThree');
 const showcaseModule = () => import('./pages/Showcase');
 const guidesModule = () => import('./pages/Guides');
+const d3Module = () => import('./pages/D3Renderers');
 
 export interface RouteDef {
   path: string;
@@ -36,13 +37,18 @@ export interface RouteDef {
   badge?: string;
   /** Loads on first visit; `preload()` fetches the page's code early (e.g. on link hover). */
   component: LazyPage;
+  /** Set when the page's demos need a GPU: why the D3 renderers cannot show them. */
+  gpuOnly?: string;
 }
+
+const NEEDS_3D = '3D charts are drawn with WebGPU or WebGL2 only.';
 
 export const ROUTES: RouteDef[] = [
   { path: '/', title: 'Overview', group: 'Getting started', component: page(guidesModule, 'OverviewPage') },
   { path: '/quickstart', title: 'Quickstart', group: 'Getting started', component: page(guidesModule, 'QuickstartPage') },
   { path: '/architecture', title: 'Architecture', group: 'Getting started', component: page(guidesModule, 'ArchitecturePage') },
   { path: '/why-gpu', title: 'Why WebGPU + WebGL2', group: 'Getting started', badge: 'New', component: page(whyGpuModule, 'WhyGpuPage') },
+  { path: '/d3', title: 'D3 renderers (SVG & Canvas)', group: 'Getting started', badge: 'New', component: page(d3Module, 'D3RenderersPage') },
   { path: '/benchmark', title: 'Benchmark vs SVG / Canvas', group: 'Getting started', badge: 'Live', component: page(benchmarkModule, 'BenchmarkPage') },
   { path: '/dashboard', title: 'Demo dashboard', group: 'Getting started', badge: 'New', component: page(dashboardModule, 'DashboardPage') },
   { path: '/showcase', title: 'Showcase', group: 'Getting started', badge: 'GPU', component: page(showcaseModule, 'ShowcasePage') },
@@ -71,21 +77,21 @@ export const ROUTES: RouteDef[] = [
   { path: '/charts/radial-bars', title: 'Radial bars', group: 'Radial & geo', component: page(moreChartsModule, 'RadialBarPage') },
   { path: '/charts/radial-lines', title: 'Radial lines', group: 'Radial & geo', badge: 'New', component: page(compositionModule, 'RadialLinePage') },
   { path: '/charts/map', title: 'Maps', group: 'Radial & geo', badge: 'New', component: page(moreChartsModule, 'MapPage') },
-  { path: '/3d/bars', title: '3D bars', group: '3D', badge: '3D', component: page(threeDModule, 'Bar3DPage') },
-  { path: '/3d/scatter', title: '3D scatter', group: '3D', badge: '3D', component: page(threeDModule, 'Scatter3DPage') },
-  { path: '/3d/surface', title: '3D surface', group: '3D', badge: '3D', component: page(threeDModule, 'Surface3DPage') },
-  { path: '/3d/shaped-bars', title: '3D shaped & stacked bars', group: '3D', badge: 'New', component: page(threeDMoreModule, 'ShapedBars3DPage') },
-  { path: '/3d/pie', title: '3D pie & donut', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Pie3DPage') },
-  { path: '/3d/ribbons', title: '3D ribbons & ridgelines', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Ribbon3DPage') },
-  { path: '/3d/globe', title: '3D globe', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Globe3DPage') },
-  { path: '/3d/network', title: '3D network graph', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Network3DPage') },
-  { path: '/3d/vector-field', title: '3D vector field', group: '3D', badge: 'New', component: page(threeDMoreModule, 'VectorField3DPage') },
-  { path: '/3d/histogram', title: '3D histogram', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Histogram3DPage') },
-  { path: '/3d/funnel', title: '3D funnel', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Funnel3DPage') },
-  { path: '/3d/treemap', title: '3D treemap', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Treemap3DPage') },
-  { path: '/3d/map', title: '3D prism map', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Map3DPage') },
-  { path: '/3d/trajectory', title: '3D trajectories', group: '3D', badge: 'New', component: page(threeDMoreModule, 'Trajectory3DPage') },
-  { path: '/3d/contours', title: '3D surface contours', group: '3D', badge: 'New', component: page(threeDMoreModule, 'ContourSurface3DPage') },
+  { path: '/3d/bars', title: '3D bars', group: '3D', badge: '3D', gpuOnly: NEEDS_3D, component: page(threeDModule, 'Bar3DPage') },
+  { path: '/3d/scatter', title: '3D scatter', group: '3D', badge: '3D', gpuOnly: NEEDS_3D, component: page(threeDModule, 'Scatter3DPage') },
+  { path: '/3d/surface', title: '3D surface', group: '3D', badge: '3D', gpuOnly: NEEDS_3D, component: page(threeDModule, 'Surface3DPage') },
+  { path: '/3d/shaped-bars', title: '3D shaped & stacked bars', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'ShapedBars3DPage') },
+  { path: '/3d/pie', title: '3D pie & donut', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Pie3DPage') },
+  { path: '/3d/ribbons', title: '3D ribbons & ridgelines', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Ribbon3DPage') },
+  { path: '/3d/globe', title: '3D globe', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Globe3DPage') },
+  { path: '/3d/network', title: '3D network graph', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Network3DPage') },
+  { path: '/3d/vector-field', title: '3D vector field', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'VectorField3DPage') },
+  { path: '/3d/histogram', title: '3D histogram', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Histogram3DPage') },
+  { path: '/3d/funnel', title: '3D funnel', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Funnel3DPage') },
+  { path: '/3d/treemap', title: '3D treemap', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Treemap3DPage') },
+  { path: '/3d/map', title: '3D prism map', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Map3DPage') },
+  { path: '/3d/trajectory', title: '3D trajectories', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'Trajectory3DPage') },
+  { path: '/3d/contours', title: '3D surface contours', group: '3D', badge: 'New', gpuOnly: NEEDS_3D, component: page(threeDMoreModule, 'ContourSurface3DPage') },
 
   { path: '/features/axes', title: 'Axes', group: 'Features', component: page(featuresModule, 'AxesPage') },
   { path: '/features/legend-tooltip', title: 'Legend & tooltip', group: 'Features', component: page(featuresModule, 'LegendTooltipPage') },
@@ -99,10 +105,10 @@ export const ROUTES: RouteDef[] = [
   { path: '/features/toolbar', title: 'Toolbar & data export', group: 'Features', badge: 'New', component: page(compositionModule, 'ToolbarPage') },
   { path: '/features/composition', title: 'Hooks & slots', group: 'Features', badge: 'New', component: page(compositionModule, 'CompositionPage') },
   { path: '/features/morph', title: 'Chart-type morphing', group: 'Features', badge: 'GPU', component: page(advancedModule, 'MorphPage') },
-  { path: '/features/2d-to-3d', title: '2D → 3D', group: 'Features', badge: '3D', component: page(twoToThreeModule, 'TwoToThreePage') },
+  { path: '/features/2d-to-3d', title: '2D → 3D', group: 'Features', badge: '3D', gpuOnly: NEEDS_3D, component: page(twoToThreeModule, 'TwoToThreePage') },
   { path: '/features/svg-export', title: 'SVG export & SSR', group: 'Features', badge: 'New', component: page(advancedModule, 'VectorExportPage') },
   { path: '/features/gpu-compute', title: 'GPU compute & workers', group: 'Features', badge: 'GPU', component: page(advancedModule, 'GpuComputePage') },
-  { path: '/features/worker-rendering', title: 'Worker rendering', group: 'Features', badge: 'New', component: page(compositionModule, 'WorkerRenderingPage') },
+  { path: '/features/worker-rendering', title: 'Worker rendering', group: 'Features', badge: 'New', gpuOnly: 'Worker rendering draws with WebGPU or WebGL2 on an OffscreenCanvas inside a Web Worker.', component: page(compositionModule, 'WorkerRenderingPage') },
   { path: '/features/hydration', title: 'SSR & hydration', group: 'Features', badge: 'New', component: page(compositionModule, 'HydrationPage') },
   { path: '/features/animation', title: 'Animation', group: 'Features', badge: 'GPU', component: page(featuresModule, 'AnimationPage') },
   { path: '/features/loading', title: 'Loading → chart', group: 'Features', badge: 'New', component: page(loadingModule, 'LoadingPage') },

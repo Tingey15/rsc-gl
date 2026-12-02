@@ -298,7 +298,7 @@ export default function AnimatedUpdates() {
       <div style={{ display: 'flex', gap: 14, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           Easing
-          <select className="btn" value={easing} onChange={(e) => setEasing(e.target.value as EasingName)}>
+          <select className="btn" aria-label="Easing" value={easing} onChange={(e) => setEasing(e.target.value as EasingName)}>
             {EASINGS.map((e) => (
               <option key={e}>{e}</option>
             ))}

@@ -1,3 +1,4 @@
+import type { SvgNode } from '../svg/nodes';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import { EASING_ID, ease } from '../animation/easing';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
@@ -318,39 +319,36 @@ class PathRenderer implements SeriesRenderer {
     return { x0: p.x - 2, x1, y0: p.y - 20, y1: p.y + p.height + 20 };
   }
 
-  draw(pass: RenderPass, frame: FrameState, ctx: LayoutContext): void {
+  /**
+   * Walks what one frame draws, in paint order: hover-only and permanent range
+   * bands, areas, lines, point markers, then the hover dot. Shared by the GPU
+   * draw and the D3 renderers so both show the same layers with the same fades.
+   */
+  private eachLayer(frame: FrameState, ctx: LayoutContext, path: (mark: LineMark | AreaMark, fade: number) => void, markers: () => void, hoverDot: () => void): void {
     const clip = this.clipFor(frame.now);
     const [hs, hi, fadeA, active] = frame.highlight;
     for (const g of this.order) {
       const highlighted = active > 0.5 && Math.abs(g.series.index - hs) < 0.5;
       for (const r of g.ranges) {
         if (r.hover && !highlighted) continue;
-        r.band.clip = clip;
-        r.lo.clip = clip;
-        r.hi.clip = clip;
         const f = active > 0.5 && !highlighted ? fadeA : 1;
-        r.band.draw(pass, frame, f);
-        r.lo.draw(pass, frame, f);
-        r.hi.draw(pass, frame, f);
+        for (const m of [r.band, r.lo, r.hi]) {
+          m.clip = clip;
+          path(m, f);
+        }
       }
     }
-    for (const g of this.order) {
-      const fade = this.exitFade(g, frame.now) * (active > 0.5 && Math.abs(g.series.index - hs) > 0.5 ? fadeA : 1);
-      if (fade <= 0) continue;
-      if (g.area) {
-        g.area.clip = clip;
-        g.area.draw(pass, frame, fade);
+    for (const layer of ['area', 'line'] as const) {
+      for (const g of this.order) {
+        const mark = g[layer];
+        if (!mark) continue;
+        const fade = this.exitFade(g, frame.now) * (active > 0.5 && Math.abs(g.series.index - hs) > 0.5 ? fadeA : 1);
+        if (fade <= 0) continue;
+        mark.clip = clip;
+        path(mark, fade);
       }
     }
-    for (const g of this.order) {
-      const fade = this.exitFade(g, frame.now) * (active > 0.5 && Math.abs(g.series.index - hs) > 0.5 ? fadeA : 1);
-      if (fade <= 0) continue;
-      if (g.line) {
-        g.line.clip = clip;
-        g.line.draw(pass, frame, fade);
-      }
-    }
-    this.marks.draw(pass, frame);
+    markers();
     // Hover dot on the highlighted point.
     if (active > 0.5 && hi >= 0) {
       const g = this.order.find((o) => o.series.index === hs);
@@ -362,9 +360,32 @@ class PathRenderer implements SeriesRenderer {
           { duration: 0, easing: 'linear', stagger: 0 },
           frame.now,
         );
-        this.hover.draw(pass, { ...frame, highlight: [0, 0, 1, 0] });
+        hoverDot();
       }
     }
+  }
+
+  draw(pass: RenderPass, frame: FrameState, ctx: LayoutContext): void {
+    this.eachLayer(
+      frame,
+      ctx,
+      (m, fade) => m.draw(pass, frame, fade),
+      () => this.marks.draw(pass, frame),
+      () => this.hover.draw(pass, { ...frame, highlight: [0, 0, 1, 0] }),
+    );
+  }
+
+  svgNodes(frame: FrameState, ctx: LayoutContext): SvgNode[] {
+    const live = !frame.exporting;
+    const out: SvgNode[] = [];
+    this.eachLayer(
+      frame,
+      ctx,
+      (m, fade) => out.push(...m.svgNodes(frame.now, fade, live)),
+      () => out.push(...this.marks.svgNodes(frame.now, frame.highlight, live)),
+      () => out.push(...this.hover.svgNodes(frame.now)),
+    );
+    return out;
   }
 
   /** 1 for visible series; fades from 1 to 0 while a hidden series collapses. */

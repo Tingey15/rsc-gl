@@ -1,7 +1,8 @@
 # RSC-GL Charts
 
 GPU-native charting for the web: a WebGPU + WebGL2 engine written in TypeScript, with React bindings,
-3D charts, GPU-interpolated animations, and an interactive documentation site.
+3D charts, GPU-interpolated animations, and an interactive documentation site. Every 2D chart can also
+render through D3 (as SVG elements or on a 2D canvas) on machines without a GPU.
 
 > Status: Phases 1–4 implemented. The docs site (`npm run dev`) covers every chart type, feature and API.
 
@@ -10,7 +11,7 @@ GPU-native charting for the web: a WebGPU + WebGL2 engine written in TypeScript,
 | Package | What it is |
 | --- | --- |
 | `@rsc-gl/gpu` | Thin WebGPU-shaped hardware abstraction (pipelines, buffers, textures, render targets, compute on WebGPU). Backends are separate entry points: `@rsc-gl/gpu/webgpu`, `@rsc-gl/gpu/webgl2`. |
-| `@rsc-gl/core` | Framework-agnostic engine: scheduler + shared device, layout, scales, GPU marks (rect, point, arc, line, area, mesh), series registry, plugins, legend, tooltip, highlight, keyboard navigation, sampling, streaming, PNG + vector SVG export, headless SSR, formatting, themes. |
+| `@rsc-gl/core` | Framework-agnostic engine (D3 SVG and D3 Canvas renderers at `@rsc-gl/core/d3`): scheduler + shared device, layout, scales, GPU marks (rect, point, arc, line, area, mesh), series registry, plugins, legend, tooltip, highlight, keyboard navigation, sampling, streaming, PNG + vector SVG export, headless SSR, formatting, themes. |
 | `@rsc-gl/react` | React bindings with two API layers: a composable children API (`<Chart><Bar/><Axis/><Legend/></Chart>`) and props-driven charts (`BarChart`, `LineChart`, `HeatmapChart`, `SankeyChart`, `MapChart`, …). |
 | `@rsc-gl/3d` | 3D bars (box / cylinder / cone / pyramid, stacked), scatter, surfaces with contours, pies, ribbons, globes, networks, vector fields, histograms, funnels, treemaps, prism maps and trajectories, with orbit camera, lighting, SDF labels and GPU picking. React bindings at `@rsc-gl/3d/react`. |
 | `@rsc-gl/codemod` | `rsc-gl-migrate` CLI that rewrites imports from a legacy chart package (`--from <pkg>`) and flags props that need review. |
@@ -58,6 +59,10 @@ Workspace packages resolve to their TypeScript sources through the `@rsc-gl/sour
 
 ## Highlights
 
+- **Four renderers.** WebGPU, WebGL2, D3 SVG and D3 Canvas. The D3 renderers (`d3SvgBackend`, `d3CanvasBackend` from
+  `@rsc-gl/core/d3`) draw every 2D chart with the same animations, interaction, accessibility and exports (D3 SVG draws
+  axes and labels as SVG text too); 3D charts and worker rendering need a GPU and say so ("D3 does not support this").
+
 - **Both GPU APIs from day one.** Every mark ships GLSL ES 3.00 and WGSL implementations behind one contract.
   Uniform declarations are generated from a single layout so the two languages cannot drift.
 - **No context limits.** One GPU device per page. WebGPU presents to many canvases; WebGL2 renders into one
@@ -71,7 +76,7 @@ Workspace packages resolve to their TypeScript sources through the `@rsc-gl/sour
   lines, and SDF glyph text in 3D.
 - **Vector output.** `getSvg()` and `renderToSVGString` produce real SVG elements for every mark and label.
 - **Tree-shakeable.** Series types are registry entries, components are side-effect free, and optional plugins and
-  3D layouts load on demand. A bar-chart app ships 66.9 KB gzip up front (`npm run size`).
+  3D layouts load on demand. A bar-chart app ships 93.6 KB gzip up front (`npm run size`). Adding both D3 renderers to a GPU bundle costs about 6 KB more.
 - **Off the main thread.** `startChartWorker` / `WorkerChart` render a whole chart in a Web Worker on an
   OffscreenCanvas; `renderToSVGString` + `hydrateChart` give server-rendered charts that take over without a flash.
 - **Accessible.** HTML legend and tooltip, keyboard navigation with live announcements, generated descriptions,

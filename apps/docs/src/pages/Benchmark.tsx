@@ -711,7 +711,7 @@ function trackGpuContexts(): () => number {
 }
 
 /** GPU devices held by RSC-GL's render engines (one per backend configuration, shared by every chart on the page). */
-const rscGlDevices = () => RenderEngine.all().filter((e) => e.backend).length;
+const rscGlDevices = () => RenderEngine.all().filter((e) => e.gpu && e.size > 0).length;
 
 /** Every ordering of the libraries, so each one follows each other one equally often. */
 function orderings(libs: Lib[]): Lib[][] {
@@ -1485,7 +1485,7 @@ export function BenchmarkPage() {
               scenarios.
             </InfoTip>
           </span>
-          <label style={{ color: '#d9475b', fontWeight: 600 }}>
+          <label style={{ color: 'var(--bad-text)', fontWeight: 600 }}>
             <input type="checkbox" checked={settings.allowHeavy} disabled={busy} onChange={(e) => set('allowHeavy', e.target.checked)} /> Include heavy SVG /
             React Spectrum Charts runs (may freeze this tab)
           </label>
@@ -1794,7 +1794,7 @@ function VerdictList({ rows, list }: { rows: LibResult[]; list: Verdict[] }) {
     >
       <b>Verdict · {rows[0].scenario}</b>
       {rows.some((r) => r.interrupted) && (
-        <div style={{ color: '#d9475b', fontSize: 13 }}>
+        <div style={{ color: 'var(--bad-text)', fontSize: 13 }}>
           The tab was hidden during this run, so frame timings are unreliable. Run it again with the tab visible.
         </div>
       )}
@@ -1804,10 +1804,10 @@ function VerdictList({ rows, list }: { rows: LibResult[]; list: Verdict[] }) {
         </div>
       )}
       {rows.some((r) => r.strictMode) && (
-        <div style={{ color: '#d9475b', fontSize: 13 }}>Measured with React StrictMode on: excluded from the scoreboard. Reload this page and run again.</div>
+        <div style={{ color: 'var(--bad-text)', fontSize: 13 }}>Measured with React StrictMode on: excluded from the scoreboard. Reload this page and run again.</div>
       )}
       {rows.some((r) => (r.timeouts ?? 0) > 0) && (
-        <div style={{ color: '#d9475b', fontSize: 13 }}>Some rounds timed out (a chart never finished drawing) and are missing.</div>
+        <div style={{ color: 'var(--bad-text)', fontSize: 13 }}>Some rounds timed out (a chart never finished drawing) and are missing.</div>
       )}
       <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
         {list.map((v) => (
@@ -1832,7 +1832,7 @@ function VerdictList({ rows, list }: { rows: LibResult[]; list: Verdict[] }) {
                 )}{' '}
                 <span
                   style={{
-                    color: v.kind === 'clear' ? '#22a884' : 'var(--muted)',
+                    color: v.kind === 'clear' ? 'var(--ok-text)' : 'var(--muted)',
                     fontWeight: 600,
                   }}
                 >
@@ -1907,7 +1907,7 @@ function Scoreboard({ results }: { results: LibResult[] }) {
                 style={{
                   fontSize: 22,
                   fontWeight: 800,
-                  color: s.clear ? '#22a884' : undefined,
+                  color: s.clear ? 'var(--ok-text)' : undefined,
                 }}
               >
                 {s.clear} / {total}
@@ -1963,13 +1963,13 @@ function Scoreboard({ results }: { results: LibResult[] }) {
           and runs with the tab hidden, React StrictMode on or timed-out rounds are left out.
         </p>
         {excluded > 0 && (
-          <p style={{ margin: '6px 0 0', color: '#d9475b', fontWeight: 600 }}>
+          <p style={{ margin: '6px 0 0', color: 'var(--bad-text)', fontWeight: 600 }}>
             {excluded} scenario{excluded === 1 ? '' : 's'} left out of the scoreboard (tab hidden, StrictMode or timeouts). Run {excluded === 1 ? 'it' : 'them'}{' '}
             again.
           </p>
         )}
         {mixed && (
-          <p style={{ margin: '6px 0 0', color: '#d9475b', fontWeight: 600 }}>
+          <p style={{ margin: '6px 0 0', color: 'var(--bad-text)', fontWeight: 600 }}>
             These results mix renderers (
             {[...d3Renderers]
               .map((x) => `D3 ${x}`)
@@ -1979,7 +1979,7 @@ function Scoreboard({ results }: { results: LibResult[] }) {
           </p>
         )}
         {minRounds < 4 && (
-          <p style={{ margin: '6px 0 0', color: '#d9475b', fontWeight: 600 }}>
+          <p style={{ margin: '6px 0 0', color: 'var(--bad-text)', fontWeight: 600 }}>
             Some of these results have {minRounds} round
             {minRounds === 1 ? '' : 's'} per library, too few for any win to be statistically clear. Run them again with 5 or more rounds.
           </p>
@@ -2019,7 +2019,7 @@ function ResultsTable({ results }: { results: LibResult[] }) {
                 style={{
                   ...td,
                   fontWeight: 700,
-                  color: r.lib === OURS ? '#22a884' : undefined,
+                  color: r.lib === OURS ? 'var(--ok-text)' : undefined,
                 }}
               >
                 {r.lib}

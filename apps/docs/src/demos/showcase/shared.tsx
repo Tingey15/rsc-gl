@@ -56,7 +56,7 @@ export function useFrameStats(active: boolean): FrameStats | null {
 
 /** GPU devices the engine has created on this page, and the backend in use. */
 export function gpuDevices(): { count: number; backend: string } {
-  const live = RenderEngine.all().filter((e) => e.backend);
+  const live = RenderEngine.all().filter((e) => e.gpu && e.size > 0);
   return { count: live.length, backend: live[0]?.backend === 'webgpu' ? 'WebGPU' : live[0]?.backend === 'webgl2' ? 'WebGL2' : '–' };
 }
 

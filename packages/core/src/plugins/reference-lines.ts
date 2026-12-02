@@ -154,6 +154,8 @@ export function referenceLinesPlugin(): ChartPlugin {
       }
       for (const a of areas()) {
         if (!a.label) continue;
+        // Set the font for each label: otherwise it inherits whatever the line labels left (or the canvas default).
+        g.font = `600 ${theme.fontSize - 1}px ${theme.fontFamily}`;
         const rc = areaRect(a, ctx);
         g.fillStyle = a.color ? rgbaToCss(resolveColor(a.color, ctx.scheme)) : theme.mutedTextColor;
         g.textAlign = 'left';
@@ -164,6 +166,13 @@ export function referenceLinesPlugin(): ChartPlugin {
     },
     isAnimating(now) {
       return lines.some((l) => l.isAnimating(now)) || !!areasBack?.isAnimating(now) || !!areasFront?.isAnimating(now);
+    },
+    svgNodes(frame, _ctx, layer) {
+      if (layer === 'plot') return [];
+      const live = !frame.exporting;
+      const nodes = [...((layer === 'back' ? areasBack : areasFront)?.svgNodes(frame.now, undefined, live) ?? [])];
+      refs().forEach((r, i) => (r.layer === 'back') === (layer === 'back') && lines[i] && nodes.push(...lines[i].svgNodes(frame.now, 1, live)));
+      return nodes;
     },
     toSvg(now, layer) {
       const area = (layer === 'back' ? areasBack : areasFront)?.toSvg(now) ?? '';

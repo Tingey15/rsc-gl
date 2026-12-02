@@ -30,7 +30,7 @@ function useCaps(): Caps {
     const gl = document.createElement('canvas').getContext('webgl2');
     const glMaxTexture = gl ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) : undefined;
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
-    const active = RenderEngine.all().find((e) => e.backend)?.backend ?? null;
+    const active = RenderEngine.all().find((e) => e.gpu && e.size > 0)?.backend ?? null;
     const base = { webgl2: !!gl, glMaxTexture, active };
     const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
     if (!gpu) {
@@ -65,7 +65,7 @@ function useCaps(): Caps {
 }
 
 function Pill({ ok, children }: { ok: boolean | null; children: ReactNode }) {
-  const color = ok === null ? 'var(--muted)' : ok ? '#22a884' : '#d9475b';
+  const color = ok === null ? 'var(--muted)' : ok ? 'var(--ok-text)' : 'var(--bad-text)';
   return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 10px', borderRadius: 999, border: `1px solid ${color}`, color, fontSize: 12, fontWeight: 600 }}>{children}</span>;
 }
 
@@ -106,7 +106,10 @@ function Stat({ label, value }: { label: string; value: string }) {
 function Layers() {
   const box = (title: string, text: string, accent: string) => (
     <div style={{ border: `1px solid ${accent}`, borderRadius: 10, padding: '10px 12px', background: 'var(--soft, transparent)' }}>
-      <div style={{ fontWeight: 700, color: accent }}>{title}</div>
+      <div style={{ fontWeight: 700 }}>
+        <span aria-hidden style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: accent, marginRight: 8, verticalAlign: 'middle' }} />
+        {title}
+      </div>
       <div style={{ fontSize: 13, color: 'var(--muted)' }}>{text}</div>
     </div>
   );
@@ -186,7 +189,9 @@ function D3Table() {
       <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 620 }}>
         <thead>
           <tr>
-            <th style={head} />
+            <th style={head}>
+              <span className="sr-only">Aspect</span>
+            </th>
             <th style={head}>D3 + SVG</th>
             <th style={head}>D3 + Canvas 2D</th>
             <th style={head}>RSC-GL</th>

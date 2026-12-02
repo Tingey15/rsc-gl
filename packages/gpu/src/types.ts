@@ -13,7 +13,8 @@
  *     texture: texture at binding 2k+1, sampler at 2k+2)
  */
 
-export type BackendType = 'webgpu' | 'webgl2';
+/** GPU backends, plus the D3 vector renderers (`@rsc-gl/core/d3`), which create no GPU resources. */
+export type BackendType = 'webgpu' | 'webgl2' | 'd3-svg' | 'd3-canvas';
 
 export type VertexFormat =
   | 'float32'

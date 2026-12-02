@@ -195,6 +195,8 @@ export interface GaugeProps {
   height?: number;
   colorScheme?: 'light' | 'dark';
   className?: string;
+  /** Accessible name of the meter, e.g. "CPU load". Default "Gauge". */
+  label?: string;
 }
 
 export function Gauge(p: GaugeProps) {
@@ -226,9 +228,10 @@ export function Gauge(p: GaugeProps) {
     colorScheme: p.colorScheme,
     highlightScope: { highlight: 'none', fade: 'none' },
     keyboardNavigation: false,
+    description: `${p.label ?? 'Gauge'}: ${text}`,
   };
   return (
-    <div role="meter" aria-valuenow={p.value ?? undefined} aria-valuemin={min} aria-valuemax={max} aria-valuetext={text} className={p.className}>
+    <div role="meter" aria-label={p.label ?? 'Gauge'} aria-valuenow={p.value ?? undefined} aria-valuemin={min} aria-valuemax={max} aria-valuetext={text} className={p.className}>
       <GLChart options={options} seriesTypes={PIE_TYPES} width={p.width ?? '100%'} height={p.height ?? 200} />
     </div>
   );

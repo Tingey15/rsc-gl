@@ -9,6 +9,9 @@ const CSS = `
 .rgl-plot{grid-area:plot;position:relative;min-width:0;min-height:0;overflow:hidden}
 .rgl-plot canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
 .rgl-overlay{pointer-events:none}
+.rgl-plot svg.rgl-d3-svg{position:absolute;left:0;top:0;width:100%;height:100%;display:block;overflow:hidden}
+.rgl-unsupported{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:16px;text-align:center;font:14px/1.4 var(--rgl-font,system-ui,sans-serif);color:var(--rgl-muted,inherit);background:var(--rgl-unsupported-bg,transparent);border:1px dashed currentColor;border-radius:8px;z-index:6}
+.rgl-unsupported strong{color:var(--rgl-text,inherit);font-weight:600}
 .rgl-legend{grid-area:legend;display:flex;flex-wrap:wrap;gap:4px 14px;padding:6px 8px;align-content:flex-start;user-select:none}
 .rgl-legend[data-vertical]{flex-direction:column;flex-wrap:nowrap;overflow:auto;max-height:100%}
 .rgl-legend-title{font-weight:600;align-self:center;margin-right:4px}

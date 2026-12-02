@@ -28,6 +28,9 @@ const SOURCES = [
   ['react', 'packages/react/src/GLChart.tsx'],
   ['react', 'packages/react/src/WorkerChart.tsx'],
   ['react', 'packages/react/src/props/trellis.tsx'],
+  ['core', 'packages/core/src/d3/index.ts'],
+  ['core', 'packages/core/src/engine/vector.ts'],
+  ['core', 'packages/core/src/svg/nodes.ts'],
   ['3d', 'packages/three-d/src/chart3d.ts'],
   ['3d', 'packages/three-d/src/layouts3d.ts'],
 ];

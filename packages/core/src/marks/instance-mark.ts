@@ -1,6 +1,9 @@
 import type { GpuBuffer, GpuDevice, GpuPipeline, GpuUniforms, PipelineDescriptor, RenderPass } from '@rsc-gl/gpu';
 import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
 import { morphSource, type MorphSlot, type MorphSource, type MorphStart } from './morph-source';
+import { hlMatch, NO_HIGHLIGHT, nodesToString, type HighlightState, type SvgNode } from '../svg/nodes';
+import { num } from '../svg/svg';
+import { isVectorDevice } from '../engine/vector';
 
 /** A single instance handed to a mark. `value` holds plain numeric attributes. */
 export interface MarkItem<T> {
@@ -64,6 +67,8 @@ interface LiveItem<T> {
   via?: T;
   delay: number;
   exiting: boolean;
+  /** Last vector node of a settled item, reused while nothing that shapes it changes. */
+  svg?: { grow: number; fade: number; opacity: number; node: SvgNode | null };
 }
 
 /**
@@ -91,6 +96,9 @@ export abstract class InstanceMark<T> {
   /** True while some item travels a curved path: states are then computed per frame on the CPU. */
   private curved = false;
   opacity = 1;
+  private static ids = 0;
+  /** Prefix that keeps this mark's vector node keys apart from other marks'. */
+  readonly markId = `m${++InstanceMark.ids}`;
 
   protected abstract attributes: AttributeSpec<T>;
   protected abstract pipelineDescriptor(): PipelineDescriptor;
@@ -122,6 +130,15 @@ export abstract class InstanceMark<T> {
     transition: TransitionOptions = { duration: 0, easing: 'linear', stagger: 0 },
     now = 0,
   ): void {
+    if (isVectorDevice(this.device)) {
+      // D3 renderers: the series draws its typed arrays itself (see `svgNodes`); there is no GPU buffer to fill.
+      this.live = [];
+      this.byKey.clear();
+      this.directCount = count;
+      this.transition = transition;
+      this.start = now;
+      return;
+    }
     this.ensureResources();
     const stride = this.attributes.floatsPerInstance;
     const bytes = count * stride * 4;
@@ -174,6 +191,50 @@ export abstract class InstanceMark<T> {
   /** Current on-screen state of every item (vector export). */
   snapshot(now: number): { item: MarkItem<T>; state: T; exiting: boolean }[] {
     return this.live.map((l) => ({ item: l.item, state: this.stateAt(l, now), exiting: l.exiting }));
+  }
+
+  /** Vector shape of one item in state `s`; `grow` is the hover lift in px. Null skips the item. */
+  protected svgShape(_s: T, _grow: number): Omit<SvgNode, 'key'> | null {
+    return null;
+  }
+
+  /** Hover lift (px) of highlighted items, as the shader applies it. */
+  protected hoverGrowPx(): number {
+    return 0;
+  }
+
+  /**
+   * Current on-screen state as vector nodes (one per item, keyed for data joins).
+   * `hl` fades and lifts items the way the shaders do. `live` (the D3 renderer)
+   * also drops items whose exit transition has finished, as a GPU draw would.
+   */
+  svgNodes(now: number, hl: HighlightState = NO_HIGHLIGHT, live = false): SvgNode[] {
+    if (live) this.settle(now);
+    const out: SvgNode[] = [];
+    const lift = this.hoverGrowPx();
+    for (const l of this.live) {
+      const match = hlMatch(hl, l.item.seriesIndex, l.item.dataIndex);
+      const grow = match ? lift : 0;
+      const fade = hl[3] >= 0.5 && !match ? hl[2] : 1;
+      const settled = this.progress(now, l.delay) >= 1;
+      const c = l.svg;
+      // Settled items keep their node (and so their element skips attribute writes) until the highlight or opacity changes it.
+      if (settled && c && c.grow === grow && c.fade === fade && c.opacity === this.opacity) {
+        if (c.node) out.push(c.node);
+        continue;
+      }
+      const shape = this.svgShape(this.stateAt(l, now), grow);
+      const node: SvgNode | null = shape ? { key: `${this.markId}:${l.item.key}`, ...shape } : null;
+      if (node && fade < 1) node.attrs.opacity = num(fade);
+      l.svg = settled ? { grow, fade, opacity: this.opacity, node } : undefined;
+      if (node) out.push(node);
+    }
+    return out;
+  }
+
+  /** Vector export of the current state. */
+  toSvg(now: number): string {
+    return nodesToString(this.svgNodes(now));
   }
 
   /**

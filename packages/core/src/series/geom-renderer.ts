@@ -1,3 +1,4 @@
+import type { SvgNode } from '../svg/nodes';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import { EASING_ID, ease } from '../animation/easing';
 import { ArcMark, type ArcAttrs } from '../marks/arc-mark';
@@ -162,6 +163,21 @@ export abstract class GeomRenderer implements SeriesRenderer {
       g.fillText(l.text, l.x, l.y);
     }
     g.restore();
+  }
+
+  svgNodes(frame: FrameState): SvgNode[] {
+    const { now, highlight: hl } = frame;
+    const live = !frame.exporting;
+    const out: SvgNode[] = [];
+    if (this.meshes) out.push(...this.meshes.svgNodes(now, hl, live));
+    if (this.rects) out.push(...this.rects.svgNodes(now, hl, live));
+    if (this.arcs) out.push(...this.arcs.svgNodes(now, hl, live));
+    for (const k of this.lineOrder) {
+      const m = this.lines.get(k);
+      if (m) out.push(...m.svgNodes(now, 1, live));
+    }
+    if (this.points) out.push(...this.points.svgNodes(now, hl, live));
+    return out;
   }
 
   toSvg(now: number): string {

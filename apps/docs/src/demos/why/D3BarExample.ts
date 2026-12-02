@@ -13,7 +13,8 @@ export function d3BarChart(el: HTMLElement, data: Datum[], { height = 260, color
   el.style.position = 'relative';
 
   const svg = d3.select(el).append('svg').attr('height', height).style('display', 'block').style('overflow', 'visible');
-  svg.attr('role', 'img').attr('aria-label', `Bar chart of ${data.length} months`);
+  // A group (not an image), so the focusable bars inside keep their own names.
+  svg.attr('role', 'group').attr('aria-label', `Bar chart of ${data.length} months`);
   const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
   const grid = g.append('g').attr('color', 'currentColor').attr('opacity', 0.15);
   const xAxis = g.append('g').attr('color', 'currentColor');
@@ -87,6 +88,7 @@ export function d3BarChart(el: HTMLElement, data: Datum[], { height = 260, color
             .attr('fill', color)
             .attr('rx', 3)
             .attr('tabindex', 0)
+            .attr('role', 'img')
             .attr('aria-label', (d) => `${d.month}: ${d.value}`)
             .attr('y', h)
             .attr('height', 0)

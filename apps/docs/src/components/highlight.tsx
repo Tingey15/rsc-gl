@@ -54,7 +54,7 @@ export function highlight(code: string): ReactNode {
 export function CodeBlock({ code }: { code: string }) {
   return (
     <div className="code-block">
-      <pre className="code">
+      <pre className="code" tabIndex={0}>
         <code>{highlight(code.trim())}</code>
       </pre>
     </div>

@@ -12,12 +12,12 @@ export default function Locales() {
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-        <select className="btn" value={locale} onChange={(e) => setLocale(e.target.value)}>
+        <select className="btn" aria-label="Locale" value={locale} onChange={(e) => setLocale(e.target.value)}>
           {LOCALES.map((l) => (
             <option key={l}>{l}</option>
           ))}
         </select>
-        <select className="btn" value={String(format)} onChange={(e) => setFormat(e.target.value as NumberFormat)}>
+        <select className="btn" aria-label="Number format" value={String(format)} onChange={(e) => setFormat(e.target.value as NumberFormat)}>
           {FORMATS.map((f) => (
             <option key={String(f)}>{String(f)}</option>
           ))}

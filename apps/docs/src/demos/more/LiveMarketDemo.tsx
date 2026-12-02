@@ -146,6 +146,9 @@ export default function LiveMarketDemo() {
 
   const green = '#22a884';
   const red = '#d9475b';
+  // Darker / lighter shades for text, so prices keep 4.5:1 contrast on the page background.
+  const greenText = scheme === 'dark' ? '#4fd196' : '#137046';
+  const redText = scheme === 'dark' ? '#f07a8a' : '#b3303f';
   const panel: React.CSSProperties = { border: '1px solid var(--border)', borderRadius: 10, padding: 10, background: dark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)' };
 
   return (
@@ -153,12 +156,12 @@ export default function LiveMarketDemo() {
       <style>{`@keyframes rgl-live{0%{box-shadow:0 0 0 0 rgba(217,71,91,.6)}70%{box-shadow:0 0 0 8px rgba(217,71,91,0)}100%{box-shadow:0 0 0 0 rgba(217,71,91,0)}}`}</style>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 14, flexWrap: 'wrap', marginBottom: 8 }}>
         <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: 0.5 }}>{SYMBOL}</div>
-        <div style={{ fontSize: 26, fontWeight: 800, color: up ? green : red }}>{fmt(last.close)}</div>
-        <div style={{ fontSize: 15, fontWeight: 600, color: up ? green : red }}>
+        <div style={{ fontSize: 26, fontWeight: 800, color: up ? greenText : redText }}>{fmt(last.close)}</div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: up ? greenText : redText }}>
           {up ? '▲' : '▼'} {fmt(Math.abs(change))} ({up ? '+' : '−'}
           {Math.abs(pct).toFixed(2)}%)
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: paused ? 'var(--muted)' : red }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: paused ? 'var(--muted)' : redText }}>
           <span style={{ width: 8, height: 8, borderRadius: 4, background: paused ? 'var(--muted)' : red, animation: paused ? 'none' : 'rgl-live 1.4s infinite' }} />
           {paused ? 'PAUSED' : 'LIVE'}
         </div>
@@ -180,8 +183,12 @@ export default function LiveMarketDemo() {
           {paused ? 'Resume' : 'Pause'}
         </button>
         <span style={{ fontSize: 12, marginLeft: 'auto', display: 'flex', gap: 10 }}>
-          <span style={{ color: '#f2b705', fontWeight: 600 }}>━ MA 9</span>
-          <span style={{ color: '#5ab0ff', fontWeight: 600 }}>━ MA 21</span>
+          <span style={{ fontWeight: 600 }}>
+            <span aria-hidden style={{ color: '#f2b705' }}>━</span> MA 9
+          </span>
+          <span style={{ fontWeight: 600 }}>
+            <span aria-hidden style={{ color: '#5ab0ff' }}>━</span> MA 21
+          </span>
           <span style={{ color: 'var(--muted)' }}>
             H {fmt(hi)} · L {fmt(lo)} · Vol {vol.toLocaleString()}
           </span>
@@ -209,15 +216,15 @@ export default function LiveMarketDemo() {
             {book.asks.map((a, i) => (
               <div key={`a${i}`} style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', padding: '1px 4px' }}>
                 <span style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: `${(a.size / book.max) * 100}%`, background: red, opacity: 0.14, borderRadius: 2 }} />
-                <span style={{ color: red, position: 'relative' }}>{fmt(a.price)}</span>
+                <span style={{ color: redText, position: 'relative' }}>{fmt(a.price)}</span>
                 <span style={{ position: 'relative' }}>{a.size}</span>
               </div>
             ))}
-            <div style={{ textAlign: 'center', fontWeight: 800, fontSize: 14, padding: '4px 0', color: up ? green : red }}>{fmt(last.close)}</div>
+            <div style={{ textAlign: 'center', fontWeight: 800, fontSize: 14, padding: '4px 0', color: up ? greenText : redText }}>{fmt(last.close)}</div>
             {book.bids.map((b, i) => (
               <div key={`b${i}`} style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', padding: '1px 4px' }}>
                 <span style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: `${(b.size / book.max) * 100}%`, background: green, opacity: 0.14, borderRadius: 2 }} />
-                <span style={{ color: green, position: 'relative' }}>{fmt(b.price)}</span>
+                <span style={{ color: greenText, position: 'relative' }}>{fmt(b.price)}</span>
                 <span style={{ position: 'relative' }}>{b.size}</span>
               </div>
             ))}
@@ -225,7 +232,7 @@ export default function LiveMarketDemo() {
           <div style={panel}>
             <div style={{ fontWeight: 700, marginBottom: 6 }}>Time &amp; sales</div>
             {trades.map((t) => (
-              <div key={t.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 8, padding: '1px 0', color: t.side === 'buy' ? green : red }}>
+              <div key={t.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 8, padding: '1px 0', color: t.side === 'buy' ? greenText : redText }}>
                 <span style={{ color: 'var(--muted)' }}>{timeFmt(t.time)}</span>
                 <span>{fmt(t.price)}</span>
                 <span style={{ minWidth: 30, textAlign: 'right' }}>{t.size}</span>

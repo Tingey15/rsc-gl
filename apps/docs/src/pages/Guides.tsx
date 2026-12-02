@@ -45,7 +45,7 @@ export function OverviewPage() {
       <div className="grid-cards">
         {CARDS.map((c) => (
           <a key={c.href} className="card" href={withBase(c.href)}>
-            <h4>{c.title}</h4>
+            <h3>{c.title}</h3>
             <p>{c.text}</p>
           </a>
         ))}
@@ -147,7 +147,7 @@ export function ArchitecturePage() {
       <PropsTable
         rows={[
           { name: '@rsc-gl/gpu', type: 'HAL', description: 'WebGPU-shaped device, buffer, texture, pipeline and render-pass API with WebGPU and WebGL2 backends (separate entry points).' },
-          { name: '@rsc-gl/core', type: 'Engine', description: 'Scheduler, chart orchestration, scales, layout, marks, series registry, interaction, animation, accessibility, formatting, themes.' },
+          { name: '@rsc-gl/core', type: 'Engine', description: 'Scheduler, chart orchestration, scales, layout, marks, series registry, interaction, animation, accessibility, formatting, themes. D3 SVG and D3 Canvas renderers at /d3.' },
           { name: '@rsc-gl/react', type: 'Bindings', description: 'Children API, props API, engine provider, hooks.' },
           { name: '@rsc-gl/3d', type: '3D', description: 'Orbit camera, lit boxes, sphere sprites, surfaces, 3D axes; React bindings at /react.' },
         ]}
@@ -158,7 +158,7 @@ export function ArchitecturePage() {
         <li>Cartesian layout measures tick labels, sizes axes, and builds final scales (two passes).</li>
         <li>Each series renderer converts data to mark items keyed for transitions.</li>
         <li>Marks write from/to attributes into instance buffers (only when data changes).</li>
-        <li>The shared scheduler renders dirty charts once per animation frame; GPU interpolation drives motion.</li>
+        <li>The shared scheduler renders dirty charts once per animation frame; GPU interpolation drives motion. On the D3 renderers, marks describe their on-screen state as keyed vector nodes that a D3 data join draws as SVG elements or on a 2D canvas.</li>
         <li>Axes and labels draw on a Canvas2D overlay; legend, tooltip and semantics are HTML.</li>
       </ol>
       <H2>Shader contract</H2>
@@ -304,6 +304,11 @@ export function ApiReferencePage() {
         A series type is a <code>SeriesDefinition</code>: <code>normalize</code>, optional <code>requirements</code> (axis domains), <code>process</code>{' '}
         (stacking), <code>createRenderer</code> (GPU marks), <code>legendEntries</code> and <code>formatValue</code>. Register it by passing it to{' '}
         <code>GLChart</code> / <code>Chart</code> in the core package.
+      </p>
+      <p>
+        To draw on the D3 renderers too, give the renderer an <code>svgNodes(frame, ctx)</code> method that returns its marks as keyed vector nodes. The
+        built-in marks already provide <code>svgNodes</code>, so a renderer built from them usually just concatenates theirs. Without it the series is
+        skipped on D3, with a console warning.
       </p>
     </Page>
   );

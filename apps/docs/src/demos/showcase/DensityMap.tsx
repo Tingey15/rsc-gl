@@ -79,7 +79,7 @@ export default function DensityMap() {
   useEffect(() => () => watched.current?.off(), []);
 
   const onBackend = async () => {
-    const engine = RenderEngine.all().find((e) => e.backend);
+    const engine = RenderEngine.all().find((e) => e.gpu && e.size > 0);
     const d = engine ? await engine.getDevice() : null;
     device.current = d;
     setHasCompute(!!d?.compute);

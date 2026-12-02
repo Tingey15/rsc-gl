@@ -11,7 +11,7 @@ export default function Palettes() {
   const colors = name === 'custom tokens' ? ['indigo-900', 'magenta-800', 'orange-700', 'seafoam-800', 'gray-500', 'yellow-600'] : name;
   return (
     <div>
-      <select className="btn" value={name} onChange={(e) => setName(e.target.value)} style={{ marginBottom: 10 }}>
+      <select className="btn" aria-label="Palette" value={name} onChange={(e) => setName(e.target.value)} style={{ marginBottom: 10 }}>
         {NAMES.map((n) => (
           <option key={n}>{n}</option>
         ))}

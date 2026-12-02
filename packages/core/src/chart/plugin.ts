@@ -1,5 +1,6 @@
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import type { FrameState } from '../marks/instance-mark';
+import type { SvgNode } from '../svg/nodes';
 import type { LayoutContext } from '../series/types';
 import type { Chart } from './chart';
 
@@ -31,6 +32,12 @@ export interface ChartPlugin {
   isAnimating?(now: number): boolean;
   /** Vector export: SVG drawn behind ('back') or in front of the series. */
   toSvg?(now: number, layer: 'back' | 'front'): string;
+  /**
+   * D3 renderers: what `drawBack` / `drawPlot` / `drawFront` would draw this
+   * frame, as keyed vector nodes. Plugins without it draw nothing on D3 except
+   * their Canvas2D overlay.
+   */
+  svgNodes?(frame: FrameState, ctx: LayoutContext, layer: 'back' | 'plot' | 'front'): SvgNode[];
   onPointerDown?(e: PointerEvent, p: PlotPoint): boolean | void;
   onPointerMove?(e: PointerEvent, p: PlotPoint): boolean | void;
   onPointerUp?(e: PointerEvent, p: PlotPoint): boolean | void;

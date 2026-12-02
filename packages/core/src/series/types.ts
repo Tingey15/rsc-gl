@@ -2,6 +2,7 @@ import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import type { TransitionOptions } from '../animation/easing';
 import type { Formatter } from '../format/format';
 import type { FrameState } from '../marks/instance-mark';
+import type { SvgNode } from '../svg/nodes';
 import type { ChartScale, DomainValue, ScaleType } from '../scales/scales';
 import type { RGBA, ColorScheme } from '../theme/colors';
 import type { ChartTheme } from '../theme/theme';
@@ -145,6 +146,11 @@ export interface SeriesRenderer {
   isAnimating(now: number): boolean;
   /** Vector export of the current state. */
   toSvg?(now: number): string;
+  /**
+   * The frame `draw` would render, as keyed vector nodes (highlight, fades,
+   * clipping and exit transitions applied). Used by the D3 renderers.
+   */
+  svgNodes?(frame: FrameState, ctx: LayoutContext): SvgNode[];
   setDevice(device: GpuDevice): void;
   destroy(): void;
 }

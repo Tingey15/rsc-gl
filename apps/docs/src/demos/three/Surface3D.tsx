@@ -32,7 +32,7 @@ export default function Surface3D() {
         <button className="btn" data-primary={wireframe} onClick={() => setWireframe((w) => !w)}>
           wireframe
         </button>
-        <select className="btn" value={palette} onChange={(e) => setPalette(e.target.value)}>
+        <select className="btn" aria-label="Color palette" value={palette} onChange={(e) => setPalette(e.target.value)}>
           {['viridis', 'magma', 'inferno', 'cividis', 'redBlue'].map((p) => (
             <option key={p}>{p}</option>
           ))}

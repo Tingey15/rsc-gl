@@ -1,7 +1,8 @@
 import type { GpuUniforms, PipelineDescriptor } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
-import { paint, symbolPath } from '../svg/svg';
+import { symbolPath } from '../svg/svg';
+import { paintAttrs, type SvgNode } from '../svg/nodes';
 import { InstanceMark, QUAD_LAYOUT, lerpColor, lerpN, packColor, type AttributeSpec, type FrameState } from './instance-mark';
 
 export const SYMBOL_SHAPES = ['circle', 'square', 'rounded-square', 'diamond', 'triangle-up', 'triangle-down', 'cross', 'triangle-right'] as const;
@@ -250,14 +251,15 @@ export class PointMark extends InstanceMark<PointAttrs> {
     u.set('hover', [this.hoverGrow, 0, 0, 0]);
   }
 
-  toSvg(now: number): string {
-    return this.snapshot(now)
-      .map(({ state: p }) => {
-        if (p.size <= 0.01 || p.color[3] + p.strokeColor[3] <= 0.002) return '';
-        const stroke = this.strokeWidth > 0 ? ` ${paint('stroke', p.strokeColor)} stroke-width="${this.strokeWidth}"` : '';
-        return `<path d="${symbolPath(p.shape, p.x, p.y, p.size)}" ${paint('fill', p.color, this.opacity)}${stroke}/>`;
-      })
-      .join('');
+  protected override hoverGrowPx(): number {
+    return this.hoverGrow;
+  }
+
+  protected override svgShape(p: PointAttrs, grow: number): Omit<SvgNode, 'key'> | null {
+    if (p.size <= 0.01 || p.color[3] + p.strokeColor[3] <= 0.002) return null;
+    const attrs: Record<string, string | number> = { d: symbolPath(p.shape, p.x, p.y, p.size + grow * 2), ...paintAttrs('fill', p.color, this.opacity) };
+    if (this.strokeWidth > 0) Object.assign(attrs, paintAttrs('stroke', p.strokeColor), { 'stroke-width': this.strokeWidth });
+    return { tag: 'path', attrs };
   }
 }
 

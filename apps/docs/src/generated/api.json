@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-11-24T21:41:54.328Z",
+ "generatedAt": "2026-12-02T05:24:31.622Z",
  "interfaces": [
   {
    "name": "HighlightScopeOptions",
@@ -2154,6 +2154,18 @@
      "doc": ""
     },
     {
+     "name": "loadingAnimation",
+     "optional": true,
+     "type": "'morph' | 'fade' | 'none'",
+     "doc": "How the chart goes from loading to data. 'morph' (default): every mark starts where the loader drew it and travels to its place. 'fade': the normal entrance plays. 'none': marks stay visible under a loading overlay. Reduced motion uses 'fade'."
+    },
+    {
+     "name": "loadingStyle",
+     "optional": true,
+     "type": "'skeleton' | 'spinner' | 'orbit' | 'wave'",
+     "doc": "What shows while loading. 'skeleton' (default): a shimmering ghost of the chart. 'spinner': colored arcs, one per series. 'orbit': comets circling the center. 'wave': one flowing wave per series. Each hands over to every chart type with its own motion."
+    },
+    {
      "name": "noDataText",
      "optional": true,
      "type": "string",
@@ -2170,6 +2182,24 @@
      "optional": true,
      "type": "boolean",
      "doc": ""
+    },
+    {
+     "name": "dataTableButton",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Shows a \"Data table\" button over the plot that toggles the chart's data table (the `T` key does the same). The table is always available to screen readers."
+    },
+    {
+     "name": "sonification",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Lets the `S` key play the focused series as tones (Web Audio). Off by default."
+    },
+    {
+     "name": "describeItem",
+     "optional": true,
+     "type": "(item: ItemIdentifier & { datum?: Datum; value?: number | null }, text: string) => string",
+     "doc": "Rewrites the sentence announced when keyboard focus lands on an item (localization, domain wording). `text` is the built-in sentence for the series type."
     },
     {
      "name": "onItemClick",
@@ -5366,6 +5396,135 @@
    ]
   },
   {
+   "name": "HistogramProps",
+   "package": "react",
+   "file": "packages/react/src/children/components.tsx",
+   "extends": "MarkEvents",
+   "doc": "A histogram of the `metric` values in the chart rows.",
+   "props": [
+    {
+     "name": "metric",
+     "optional": true,
+     "type": "string",
+     "doc": "Field holding the raw values. Default 'value'."
+    },
+    {
+     "name": "yMetric",
+     "optional": true,
+     "type": "string",
+     "doc": "Second field: bins pairs (`metric` on x, `yMetric` on y) into a grid of cells colored by count, a 2D histogram (heatmap on numeric axes)."
+    },
+    {
+     "name": "binsX",
+     "optional": true,
+     "type": "number | number[]",
+     "doc": "2D histogram: bins on each axis (override `bins`)."
+    },
+    {
+     "name": "binsY",
+     "optional": true,
+     "type": "number | number[]",
+     "doc": ""
+    },
+    {
+     "name": "colorScheme",
+     "optional": true,
+     "type": "string",
+     "doc": "2D histogram: color ramp. Default 'viridis'."
+    },
+    {
+     "name": "colorScale",
+     "optional": true,
+     "type": "'linear' | 'sqrt' | 'log'",
+     "doc": "2D histogram: 'log' or 'sqrt' bring out sparse cells. Default 'linear'."
+    },
+    {
+     "name": "color",
+     "optional": true,
+     "type": "string",
+     "doc": "Field that splits the values into groups (overlaid or stacked)."
+    },
+    {
+     "name": "bins",
+     "optional": true,
+     "type": "number | number[]",
+     "doc": "Bin count, or explicit bin edges. Default: from `binMethod`."
+    },
+    {
+     "name": "binMethod",
+     "optional": true,
+     "type": "'sturges' | 'scott' | 'freedman-diaconis' | 'sqrt'",
+     "doc": "Default 'sturges'."
+    },
+    {
+     "name": "domain",
+     "optional": true,
+     "type": "[number, number]",
+     "doc": "Value range to bin. Default: the data extent."
+    },
+    {
+     "name": "nice",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Round bin edges to nice numbers. Default true unless `domain` is set."
+    },
+    {
+     "name": "binGap",
+     "optional": true,
+     "type": "number",
+     "doc": "Gap between bins in px. Default 1."
+    },
+    {
+     "name": "normalize",
+     "optional": true,
+     "type": "'count' | 'percent' | 'density'",
+     "doc": "Default 'count'."
+    },
+    {
+     "name": "cumulative",
+     "optional": true,
+     "type": "boolean",
+     "doc": ""
+    },
+    {
+     "name": "layout",
+     "optional": true,
+     "type": "'overlay' | 'stacked'",
+     "doc": "Groups drawn over each other or stacked. Default 'overlay'."
+    },
+    {
+     "name": "densityCurve",
+     "optional": true,
+     "type": "boolean | { bandwidth?: number; color?: string; width?: number }",
+     "doc": "Overlays a kernel density curve."
+    },
+    {
+     "name": "opacity",
+     "optional": true,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "name",
+     "optional": true,
+     "type": "string",
+     "doc": "Series name (single group)."
+    },
+    {
+     "name": "numberFormat",
+     "optional": true,
+     "type": "NumberFormat",
+     "doc": ""
+    },
+    {
+     "name": "children",
+     "optional": true,
+     "type": "ReactNode",
+     "doc": ""
+    }
+   ]
+  },
+  {
    "name": "CommonChartProps",
    "package": "react",
    "file": "packages/react/src/props/common.tsx",
@@ -5582,6 +5741,18 @@
      "doc": ""
     },
     {
+     "name": "loadingAnimation",
+     "optional": true,
+     "type": "ChartOptions['loadingAnimation']",
+     "doc": "'morph' (default): the loader turns into the chart; 'fade': replay the entrance; 'none': overlay only."
+    },
+    {
+     "name": "loadingStyle",
+     "optional": true,
+     "type": "ChartOptions['loadingStyle']",
+     "doc": "What shows while loading: 'skeleton' (default), 'spinner', 'orbit' or 'wave'."
+    },
+    {
      "name": "noDataText",
      "optional": true,
      "type": "string",
@@ -5646,6 +5817,24 @@
      "optional": true,
      "type": "boolean",
      "doc": ""
+    },
+    {
+     "name": "dataTableButton",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Shows a \"Data table\" button that toggles the chart's data table (the T key does the same)."
+    },
+    {
+     "name": "sonification",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Lets the S key play the focused series as tones."
+    },
+    {
+     "name": "describeItem",
+     "optional": true,
+     "type": "ChartOptions['describeItem']",
+     "doc": "Rewrites the sentence announced for a focused item."
     },
     {
      "name": "className",
@@ -5941,6 +6130,12 @@
      "optional": true,
      "type": "string",
      "doc": ""
+    },
+    {
+     "name": "label",
+     "optional": true,
+     "type": "string",
+     "doc": "Accessible name of the meter, e.g. \"CPU load\". Default \"Gauge\"."
     }
    ]
   },
@@ -6562,6 +6757,181 @@
    ]
   },
   {
+   "name": "D3SvgOptions",
+   "package": "core",
+   "file": "packages/core/src/d3/index.ts",
+   "doc": "Options of the D3 SVG renderer.",
+   "props": [
+    {
+     "name": "text",
+     "optional": true,
+     "type": "'svg' | 'canvas'",
+     "doc": "Where text goes: `'svg'` (default) draws axes, tick and data labels and annotations as SVG `<text>`, crisp at any zoom and styleable with CSS; `'canvas'` keeps them on the Canvas2D overlay like the other renderers (pick it if a custom plugin's `drawOverlay` relies on canvas features beyond paths, text and images)."
+    }
+   ]
+  },
+  {
+   "name": "VectorScene",
+   "package": "core",
+   "file": "packages/core/src/engine/vector.ts",
+   "doc": "One frame of a 2D chart as vector nodes, in paint order.",
+   "props": [
+    {
+     "name": "width",
+     "optional": false,
+     "type": "number",
+     "doc": "CSS pixel size of the plot element."
+    },
+    {
+     "name": "height",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "dpr",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "back",
+     "optional": false,
+     "type": "SvgNode[]",
+     "doc": "Grid and plugin layers behind the series."
+    },
+    {
+     "name": "plot",
+     "optional": false,
+     "type": "SvgNode[]",
+     "doc": "Axis highlight, series and plugin plot layers."
+    },
+    {
+     "name": "plotClip",
+     "optional": false,
+     "type": "{ x: number; y: number; width: number; height: number } | null",
+     "doc": "Clip rectangle of the `plot` layer (null: unclipped)."
+    },
+    {
+     "name": "front",
+     "optional": false,
+     "type": "SvgNode[]",
+     "doc": "Plugin layers in front of everything."
+    }
+   ]
+  },
+  {
+   "name": "VectorRenderer",
+   "package": "core",
+   "file": "packages/core/src/engine/vector.ts",
+   "doc": "Draws vector scenes into the page. Supplied by vector (non-GPU) devices such as the D3 backends in `@rsc-gl/core/d3`.",
+   "props": [
+    {
+     "name": "element",
+     "optional": false,
+     "type": "HTMLElement | SVGElement",
+     "doc": "Element that takes the GPU canvas' place in the plot."
+    }
+   ]
+  },
+  {
+   "name": "VectorDevice",
+   "package": "core",
+   "file": "packages/core/src/engine/vector.ts",
+   "extends": "GpuDevice",
+   "doc": "A device that renders through a {@link VectorRenderer} instead of GPU pipelines.",
+   "props": [
+    {
+     "name": "vector",
+     "optional": false,
+     "type": "true",
+     "doc": ""
+    }
+   ]
+  },
+  {
+   "name": "SvgGradient",
+   "package": "core",
+   "file": "packages/core/src/svg/nodes.ts",
+   "doc": "A linear gradient a node fills with (`fill=\"url(#id)\"`).",
+   "props": [
+    {
+     "name": "id",
+     "optional": false,
+     "type": "string",
+     "doc": ""
+    },
+    {
+     "name": "x1",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "y1",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "x2",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "y2",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "stops",
+     "optional": false,
+     "type": "{ offset: number; color: string; opacity: number }[]",
+     "doc": ""
+    }
+   ]
+  },
+  {
+   "name": "SvgNode",
+   "package": "core",
+   "file": "packages/core/src/svg/nodes.ts",
+   "doc": "One vector element a mark draws. Marks describe their on-screen state as a list of nodes; the vector export serializes them to a string and the D3 renderer joins them (by `key`) to live SVG elements.",
+   "props": [
+    {
+     "name": "key",
+     "optional": false,
+     "type": "string",
+     "doc": "Stable identity within the chart (data-join key)."
+    },
+    {
+     "name": "tag",
+     "optional": false,
+     "type": "'path' | 'circle'",
+     "doc": ""
+    },
+    {
+     "name": "attrs",
+     "optional": false,
+     "type": "Record<string, string | number>",
+     "doc": ""
+    },
+    {
+     "name": "gradient",
+     "optional": true,
+     "type": "SvgGradient",
+     "doc": "Fill gradient referenced from `attrs.fill`."
+    },
+    {
+     "name": "clip",
+     "optional": true,
+     "type": "PathClip",
+     "doc": "Clip rectangle (lines and areas revealing during their entrance)."
+    }
+   ]
+  },
+  {
    "name": "Axis3DOptions",
    "package": "3d",
    "file": "packages/three-d/src/chart3d.ts",
@@ -6628,6 +6998,74 @@
      "optional": true,
      "type": "number",
      "doc": "Degrees per second."
+    },
+    {
+     "name": "fov",
+     "optional": true,
+     "type": "number",
+     "doc": "Vertical field of view in degrees. Default 38. A small fov (with the default distance) approaches an orthographic view."
+    },
+    {
+     "name": "depth",
+     "optional": true,
+     "type": "number",
+     "doc": "Extrusion of the depth axis: 0 flattens the scene onto a plane, 1 is full depth. Default 1."
+    },
+    {
+     "name": "depthAxis",
+     "optional": true,
+     "type": "'z' | 'y'",
+     "doc": "The world axis `depth` scales: 'z' for front-on views (default), 'y' for top-down views (maps, surfaces)."
+    },
+    {
+     "name": "flat",
+     "optional": true,
+     "type": "number",
+     "doc": "0..1 blend towards a flat, 2D-matching look: unlit colors, no grid or labels, and the plot box stretched over `frame2d`. Default 0."
+    },
+    {
+     "name": "frame2d",
+     "optional": true,
+     "type": "Rect2D",
+     "doc": "Rectangle (CSS px, relative to the chart) the plot box covers when `flat` is 1, seen front-on ('z') or from above ('y'). See `flatPose` / `match2D`."
+    },
+    {
+     "name": "transition",
+     "optional": true,
+     "type": "boolean | { duration?: number; easing?: EasingName }",
+     "doc": "Tween camera changes (angles, distance, fov, depth, flat) instead of jumping. Reduced motion jumps."
+    }
+   ]
+  },
+  {
+   "name": "Rect2D",
+   "package": "3d",
+   "file": "packages/three-d/src/chart3d.ts",
+   "doc": "A screen rectangle in CSS pixels.",
+   "props": [
+    {
+     "name": "x",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "y",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "width",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "height",
+     "optional": false,
+     "type": "number",
+     "doc": ""
     }
    ]
   },
@@ -6679,6 +7117,12 @@
      "optional": true,
      "type": "number",
      "doc": "Footprint fraction of each cell (0..1)."
+    },
+    {
+     "name": "barDepth",
+     "optional": true,
+     "type": "number",
+     "doc": "Footprint fraction along z, when it should differ from `barSize` (e.g. a single row). Default `barSize`."
     },
     {
      "name": "shape",
@@ -7009,6 +7453,12 @@
      "optional": true,
      "type": "number",
      "doc": "Band width as a fraction of the row spacing. Default 0.55."
+    },
+    {
+     "name": "edgeShade",
+     "optional": true,
+     "type": "number",
+     "doc": "Brightness of the line along each top edge (1 = the series color, as a 2D line). Default 0.7."
     }
    ]
   },
@@ -7151,10 +7601,34 @@
      "doc": "Bins per axis. Default 16."
     },
     {
+     "name": "edges",
+     "optional": true,
+     "type": "{ x: ArrayLike<number>; z: ArrayLike<number> }",
+     "doc": "Explicit bin edges per axis (e.g. `binValues2D`'s `xEdges` / `yEdges`, to share bins with a 2D histogram). Overrides `bins`."
+    },
+    {
      "name": "sequentialScheme",
      "optional": true,
      "type": "string",
      "doc": ""
+    },
+    {
+     "name": "colorRange",
+     "optional": true,
+     "type": "[number, number]",
+     "doc": "Part of the color scheme used, low to high count. Default [0.12, 1]."
+    },
+    {
+     "name": "barSize",
+     "optional": true,
+     "type": "number",
+     "doc": "Column footprint as a fraction of its cell. Default 0.9."
+    },
+    {
+     "name": "reverseZ",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Run the z axis from back (high) to front (low), as a 2D y axis seen from above. Default false."
     }
    ]
   },
@@ -7283,6 +7757,12 @@
      "optional": true,
      "type": "number",
      "doc": "Max extrusion height. Default 0.24."
+    },
+    {
+     "name": "colorRange",
+     "optional": true,
+     "type": "[number, number]",
+     "doc": "Part of the color scheme used, low to high value. Default [0.1, 1]."
     }
    ]
   },

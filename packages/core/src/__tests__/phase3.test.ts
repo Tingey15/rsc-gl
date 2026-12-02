@@ -7,7 +7,8 @@ import { heatmapSeries, waterfallSeries, boxStats } from '../series/cartesian-ex
 import { funnelSeries, treemapSeries } from '../series/standalone';
 import { lttb, minmax, m4, sampleIndices } from '../data/sampling';
 import { trend } from '../data/regression';
-import { arcPath, roundRectPath } from '../svg/svg';
+import { roundRectPath } from '../svg/svg';
+import { arcD } from '../marks/arc-mark';
 
 describe('server-side SVG rendering (no DOM, no GPU)', () => {
   it('renders bars with axes, labels and legend', () => {
@@ -104,7 +105,13 @@ describe('regression trendlines', () => {
 describe('svg geometry', () => {
   it('builds rounded rects and arcs', () => {
     expect(roundRectPath(0, 0, 10, 10, [2, 2, 0, 0])).toMatch(/^M2,0H8A2,2/);
-    expect(arcPath(50, 50, 0, 40, 0, Math.PI / 2)).toContain('A40,40 0 0 1');
-    expect(arcPath(50, 50, 20, 40, 0, Math.PI * 2)).toContain('A20,20');
+    // A quarter pie slice from 12 to 3 o'clock around (50, 50): starts at the top, sweeps clockwise to the right.
+    const quarter = arcD(50, 50, 0, 40, 0, Math.PI / 2, 0, 0);
+    expect(quarter).toMatch(/^M50,10A40,40,0,0,1,90,50L50,50Z$/);
+    // A full ring keeps its hole.
+    const ring = arcD(50, 50, 20, 40, 0, Math.PI * 2, 0, 0);
+    expect(ring).toContain('A20,20');
+    // Padding and rounded corners stay within the outer radius.
+    expect(arcD(0, 0, 10, 40, 0, Math.PI / 2, 4, 6)).toMatch(/A6,6/);
   });
 });
