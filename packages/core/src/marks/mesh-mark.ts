@@ -3,6 +3,7 @@ import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
 import { packColor, type FrameState } from './instance-mark';
+import { morphSource } from './morph-source';
 import { paint, trianglesPath } from '../svg/svg';
 
 /**
@@ -139,20 +140,28 @@ export class MeshMark {
   update(items: MeshItem[], transition: TransitionOptions, now: number): void {
     const next: Live[] = [];
     const nextByKey = new Map<string, Live>();
+    const morph = transition.duration > 0 ? morphSource() : null;
+    const slots = morph ? morph.slots(items) : null;
     items.forEach((item, i) => {
       const prev = this.byKey.get(item.key);
       let from: Float32Array;
       let colorFrom = item.color;
-      if (prev && prev.to.length === item.triangles.length) {
+      if (prev && !morph && prev.to.length === item.triangles.length) {
         const t = this.progress(now, prev.delay);
         from = lerpArr(prev.from, prev.to, t);
         const c0 = prev.colorFrom;
         const c1 = prev.item.color;
         colorFrom = [c0[0] + (c1[0] - c0[0]) * t, c0[1] + (c1[1] - c0[1]) * t, c0[2] + (c1[2] - c0[2]) * t, c0[3] + (c1[3] - c0[3]) * t];
       } else {
-        from = item.enter ?? (transition.duration > 0 ? centroidCollapse(item.triangles) : item.triangles);
+        if (morph) {
+          // Laid along the loader (or folded flat in the skeleton), then unfolds into shape.
+          from = morph.mesh(item.triangles, item.seriesIndex, slots![i]);
+          colorFrom = morph.color(item.seriesIndex, slots![i]);
+        } else from = item.enter ?? (transition.duration > 0 ? centroidCollapse(item.triangles) : item.triangles);
       }
-      const l: Live = { item, from, to: item.triangles, colorFrom, delay: items.length > 1 ? i / (items.length - 1) : 0, exiting: false };
+      // After loading, flows and funnels follow the loader's order like every other mark.
+      const order = morph ? morph.order(centroid(item.triangles)) : undefined;
+      const l: Live = { item, from, to: item.triangles, colorFrom, delay: order ?? (items.length > 1 ? i / (items.length - 1) : 0), exiting: false };
       next.push(l);
       nextByKey.set(item.key, l);
     });
@@ -238,7 +247,7 @@ export class MeshMark {
   }
 
   draw(pass: RenderPass, frame: FrameState): void {
-    if (!this.isAnimating(frame.now) && this.live.some((l) => l.exiting)) {
+    if (!frame.exporting && !this.isAnimating(frame.now) && this.live.some((l) => l.exiting)) {
       this.live = this.live.filter((l) => !l.exiting);
       this.byKey = new Map(this.live.map((l) => [l.item.key, l]));
       this.dirty = true;
@@ -319,4 +328,16 @@ export function hitTriangles(tri: Float32Array, x: number, y: number): boolean {
     if (!(neg && pos)) return true;
   }
   return false;
+}
+
+/** Mean vertex of a triangle list. */
+function centroid(tri: Float32Array): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  const n = tri.length / 2 || 1;
+  for (let i = 0; i < tri.length; i += 2) {
+    x += tri[i];
+    y += tri[i + 1];
+  }
+  return { x: x / n, y: y / n };
 }

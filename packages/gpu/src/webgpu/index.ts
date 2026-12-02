@@ -471,11 +471,23 @@ export class WebGPUDevice implements GpuDevice {
     return new WGRenderTarget(this, width, height);
   }
 
+  /** Compute pipelines by shader and entry point: repeated dispatches (re-binning on every pan) skip recompiling. */
+  private computePipelines = new Map<string, GPUComputePipeline>();
+
   /** General-purpose compute dispatch with optional readback. */
   async compute(desc: ComputeDescriptor): Promise<ArrayBuffer[]> {
     const gpu = this.gpu;
-    const module = gpu.createShaderModule({ code: desc.wgsl });
-    const pipeline = gpu.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: desc.entry ?? 'main' } });
+    const entryPoint = desc.entry ?? 'main';
+    const cacheKey = `${entryPoint}
+${desc.wgsl}`;
+    let pipeline = this.computePipelines.get(cacheKey);
+    if (!pipeline) {
+      const module = gpu.createShaderModule({ code: desc.wgsl });
+      pipeline = gpu.createComputePipeline({ layout: 'auto', compute: { module, entryPoint } });
+      // A handful of shaders in practice; the cap only guards against generated WGSL.
+      if (this.computePipelines.size >= 32) this.computePipelines.clear();
+      this.computePipelines.set(cacheKey, pipeline);
+    }
     const buffers = desc.buffers.map((b) => {
       const size = Math.max(16, Math.ceil((b.data?.byteLength ?? b.byteLength ?? 16) / 4) * 4);
       const buf = gpu.createBuffer({ size, usage: (b.uniform ? GPUBufferUsage.UNIFORM : GPUBufferUsage.STORAGE) | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });

@@ -6,11 +6,14 @@ export interface LegendCallbacks {
   onHover(entry: LegendEntry | null): void;
 }
 
-function swatch(entry: LegendEntry): string {
+function swatch(entry: LegendEntry, vertical = false): string {
   const c = entry.color;
   switch (entry.shape) {
     case 'gradient': {
       const stops = (entry.gradient ?? [c]).join(', ');
+      // Beside the plot, a color scale stands upright (max on top) so it takes little width.
+      if (vertical)
+        return `<span class="rgl-swatch" style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;font-size:11px"><span style="opacity:.75">${escape(entry.max ?? '')}</span><span style="width:10px;height:110px;border-radius:5px;background:linear-gradient(0deg, ${stops})"></span><span style="opacity:.75">${escape(entry.min ?? '')}</span></span>`;
       return `<span class="rgl-swatch" style="font-size:11px;opacity:.75">${escape(entry.min ?? '')}</span><span class="rgl-swatch" style="width:120px;height:10px;border-radius:5px;background:linear-gradient(90deg, ${stops})"></span><span class="rgl-swatch" style="font-size:11px;opacity:.75">${escape(entry.max ?? '')}</span>`;
     }
     case 'line': {
@@ -50,7 +53,7 @@ export class LegendView {
     this.hidden = hidden;
     const visible = entries.filter((e) => !options.hiddenEntries?.includes(e.id));
     const sig = JSON.stringify([
-      visible.map((e) => [e.id, e.label, e.color, e.shape, e.dash]),
+      visible.map((e) => [e.id, e.label, e.color, e.shape, e.dash, e.gradient, e.min, e.max]),
       options.labels,
       options.title,
       options.toggleable,
@@ -96,7 +99,7 @@ export class LegendView {
       const tip = desc ?? (options.labelLimit ? label : undefined);
       const attrs = clickable ? `type="button" ${toggleable ? `data-toggleable aria-pressed="${!isHidden}"` : ''}` : 'role="listitem"';
       html.push(
-        `<${tag} class="rgl-legend-item" data-i="${i}" ${attrs} ${isHidden ? 'data-hidden' : ''} ${tip ? `title="${escape(tip)}"` : ''}>${swatch(e)}<span class="rgl-legend-label"${limit(options.labelLimit)}>${escape(label)}</span></${tag}>`,
+        `<${tag} class="rgl-legend-item" data-i="${i}" ${attrs} ${isHidden ? 'data-hidden' : ''} ${tip ? `title="${escape(tip)}"` : ''}>${swatch(e, vertical)}<span class="rgl-legend-label"${limit(options.labelLimit)}>${escape(label)}</span></${tag}>`,
       );
     });
     this.el.innerHTML = html.join('');

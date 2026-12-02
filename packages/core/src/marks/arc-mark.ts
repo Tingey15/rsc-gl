@@ -57,6 +57,16 @@ const attributes: AttributeSpec<ArcAttrs> = {
     const mid = (v.startAngle + v.endAngle) / 2;
     return { ...v, startAngle: mid, endAngle: mid, color: [v.color[0], v.color[1], v.color[2], 0] };
   },
+  center: (v) => {
+    const mid = (v.startAngle + v.endAngle) / 2;
+    const r = (v.innerRadius + v.outerRadius) / 2;
+    return { x: v.cx + Math.sin(mid) * r, y: v.cy - Math.cos(mid) * r };
+  },
+  fromRing(v, s, seriesIndex, slot) {
+    const color = s.color(seriesIndex, slot);
+    const start = s.arc(v, seriesIndex, slot);
+    return { from: { ...start.from, color }, via: start.via && { ...start.via, color: lerpColor(color, v.color, 0.5) } };
+  },
 };
 
 const GLSL_VS = /* glsl */ `

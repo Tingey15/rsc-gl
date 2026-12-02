@@ -33,6 +33,21 @@ const CSS = `
 @keyframes rgl-spin{to{transform:rotate(360deg)}}
 .rgl-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .rgl-focus{position:absolute;pointer-events:none;border:2px solid var(--rgl-focus);border-radius:6px;display:none;z-index:3}
+.rgl-panel{position:absolute;inset:0;z-index:6;overflow:auto;padding:10px 12px;background:var(--rgl-tooltip-bg);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);color:var(--rgl-tooltip-text);border:1px solid var(--rgl-tooltip-border);border-radius:8px;font-size:12px;line-height:1.4}
+.rgl-panel[hidden]{display:none}
+.rgl-panel:focus-visible{outline:2px solid var(--rgl-focus);outline-offset:-2px}
+.rgl-panel-title{font-weight:700;margin-bottom:6px}
+.rgl-panel dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0}
+.rgl-panel dt{font-weight:600;white-space:nowrap}
+.rgl-panel dd{margin:0}
+.rgl-table table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.rgl-table caption{text-align:left;font-weight:700;padding:0 0 6px}
+.rgl-table th,.rgl-table td{text-align:left;padding:3px 8px;border-bottom:1px solid var(--rgl-tooltip-border);white-space:nowrap}
+.rgl-table thead th{position:sticky;top:-10px;background:var(--rgl-tooltip-bg)}
+.rgl-table td{text-align:right}
+.rgl-table-button{position:absolute;top:4px;right:4px;z-index:7;font:inherit;font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--rgl-tooltip-border);background:var(--rgl-tooltip-bg);color:var(--rgl-tooltip-text);cursor:pointer}
+.rgl-table-button:focus-visible{outline:2px solid var(--rgl-focus);outline-offset:1px}
+.rgl-table-button[hidden]{display:none}
 `;
 
 let injected = false;

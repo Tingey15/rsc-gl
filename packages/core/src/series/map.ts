@@ -17,6 +17,7 @@ import { formatSeriesValue } from './format-value';
 import { GeomRenderer, type GeomHit, type GeomLine, type GeomOutput } from './geom-renderer';
 import type { LayoutContext, LegendEntry, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { minOf, maxOf } from '../data/extent';
+import { plural, summarizeEach, valueText } from '../a11y/describe';
 
 const PROJECTIONS: Record<string, () => GeoProjection> = {
   equalEarth: geoEqualEarth,
@@ -174,5 +175,18 @@ export const mapSeries: SeriesDefinition<MapSeriesOptions> = {
     });
   },
   formatValue: (s, p, f) => `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem(s, p, f) {
+    const ranked = s.points.filter((q) => q.y !== null).sort((a, b) => (b.y as number) - (a.y as number));
+    const rank = p.y !== null ? ranked.indexOf(p) + 1 : 0;
+    return `${p.label ?? p.key}: ${p.y === null ? 'no data' : `${valueText(s, p.y, f, p.index)}, rank ${rank} of ${ranked.length}`}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const pts = s.points.filter((q) => q.y !== null).sort((a, b) => (b.y as number) - (a.y as number));
+      if (!pts.length) return `${s.label}: no regions with data.`;
+      const hi = pts[0];
+      const lo = pts[pts.length - 1];
+      return `${s.label}: ${plural(pts.length, 'region')} with data. Highest ${hi.label} (${valueText(s, hi.y, f)}), lowest ${lo.label} (${valueText(s, lo.y, f)}).`;
+    }),
   createRenderer: (d) => new MapRenderer(d),
 };

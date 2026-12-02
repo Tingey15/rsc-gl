@@ -11,6 +11,7 @@ import { GeomRenderer, type GeomHit, type GeomLabel, type GeomLine, type GeomOut
 import { toDomainValue, toNumber, toResolvedSeries, uniqueValues } from './normalize';
 import type { LayoutContext, LegendEntry, NormalizeContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { appendAll, minOf, maxOf } from '../data/extent';
+import { changeText, listText, plural, shownPoints, summarizeEach, valueText, xText } from '../a11y/describe';
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -127,6 +128,19 @@ export const heatmapSeries: SeriesDefinition<HeatmapSeriesOptions> = {
   formatValue(s, p, f) {
     return `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`;
   },
+  describeItem: (s, p, f, ctx) => `${p.label ?? ''}, ${xText(s, p.x, ctx)}: ${valueText(s, p.y, f, p.index)}`,
+  spatialNavigation: true,
+  summarize: (series, f, ctx) =>
+    summarizeEach(series, (s) => {
+      const pts = shownPoints(s);
+      if (!pts.length) return `${s.label}: no values.`;
+      const rows = new Set(pts.map((p) => p.label)).size;
+      const cols = new Set(pts.map((p) => String(p.x))).size;
+      const lo = pts.reduce((a, p) => ((p.y as number) < (a.y as number) ? p : a));
+      const hi = pts.reduce((a, p) => ((p.y as number) > (a.y as number) ? p : a));
+      const at = (p: SeriesPoint) => `${valueText(s, p.y, f, p.index)} at ${p.label}, ${xText(s, p.x, ctx)}`;
+      return `${plural(rows, 'row')} by ${plural(cols, 'column')}. Lowest ${at(lo)}; highest ${at(hi)}.`;
+    }),
   createRenderer: (d: GpuDevice) => new HeatmapRenderer(d),
 };
 
@@ -254,6 +268,30 @@ export const candlestickSeries: SeriesDefinition<CandlestickSeriesOptions> = {
     const v = (k: string) => f.number(Number(p.datum?.[k]), o.numberFormat ?? ',.2f');
     return `O ${v(o.open ?? 'open')}  H ${v(o.high ?? 'high')}  L ${v(o.low ?? 'low')}  C ${v(o.close ?? 'close')}`;
   },
+  describeItem(s, p, f, ctx) {
+    const o = s.options;
+    const num = (k: string) => toNumber(p.datum?.[k]);
+    const v = (k: string) => f.number(Number(p.datum?.[k]), o.numberFormat ?? ',.2~f');
+    const op = num(o.open ?? 'open');
+    const cl = num(o.close ?? 'close');
+    const dir = op !== null && cl !== null ? (cl > op ? ', up' : cl < op ? ', down' : ', unchanged') : '';
+    const vol = o.volume && p.datum?.[o.volume] !== undefined ? `, volume ${f.number(Number(p.datum[o.volume]), 'shortNumber')}` : '';
+    return `${xText(s, p.x, ctx)}: open ${v(o.open ?? 'open')}, high ${v(o.high ?? 'high')}, low ${v(o.low ?? 'low')}, close ${v(o.close ?? 'close')}${dir}${vol}`;
+  },
+  summarize: (series, f, ctx) =>
+    summarizeEach(series, (s) => {
+      const o = s.options;
+      const pts = s.points.filter((p) => toNumber(p.datum?.[o.close ?? 'close']) !== null);
+      if (!pts.length) return `${s.label}: no prices.`;
+      const num = (p: SeriesPoint, k: string) => toNumber(p.datum?.[k]) ?? 0;
+      const first = num(pts[0], o.open ?? 'open');
+      const last = num(pts[pts.length - 1], o.close ?? 'close');
+      const hi = pts.reduce((a, p) => (num(p, o.high ?? 'high') > num(a, o.high ?? 'high') ? p : a));
+      const lo = pts.reduce((a, p) => (num(p, o.low ?? 'low') < num(a, o.low ?? 'low') ? p : a));
+      const fmt = (v: number) => f.number(v, o.numberFormat ?? ',.2~f');
+      const ups = pts.filter((p) => num(p, o.close ?? 'close') >= num(p, o.open ?? 'open')).length;
+      return `${plural(pts.length, 'period')} from ${xText(s, pts[0].x, ctx)} to ${xText(s, pts[pts.length - 1].x, ctx)}: opened at ${fmt(first)} and closed at ${fmt(last)}, ${changeText(s, first, last, f)}. High ${fmt(num(hi, o.high ?? 'high'))} on ${xText(s, hi.x, ctx)}, low ${fmt(num(lo, o.low ?? 'low'))} on ${xText(s, lo.x, ctx)}. ${ups} of ${pts.length} periods closed up.`;
+    }),
   createRenderer: (d) => new CandlestickRenderer(d),
 };
 
@@ -335,6 +373,23 @@ export const rangeBarSeries: SeriesDefinition<RangeBarSeriesOptions> = {
     const fmt = (v: unknown) => (v instanceof Date || (typeof v === 'string' && !Number.isNaN(Date.parse(v))) ? new Date(v as string).toLocaleDateString(f.locale, { month: 'short', day: 'numeric' }) : f.number(Number(v), o.numberFormat));
     return `${fmt(p.datum?.[o.start ?? 'start'])} – ${fmt(p.datum?.[o.end ?? 'end'])}`;
   },
+  describeItem(s, p, f, ctx) {
+    const o = s.options;
+    const span = rangeBarSeries.formatValue!(s, p, f).replace(' – ', ' to ');
+    const prog = o.progressField ? toNumber(p.datum?.[o.progressField]) : null;
+    const name = p.label && p.label !== String(p.x) ? `${p.label} (${xText(s, p.x, ctx)})` : xText(s, p.x, ctx);
+    return `${name}: ${span}${prog !== null ? `, ${f.number(prog, '.0%')} complete` : ''}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const o = s.options;
+      const starts = s.points.map((p) => numOrDate(p.datum?.[o.start ?? 'start'])).filter((v): v is number => v !== null);
+      const ends = s.points.map((p) => numOrDate(p.datum?.[o.end ?? 'end'])).filter((v): v is number => v !== null);
+      if (!starts.length) return `${s.label}: no ranges.`;
+      const temporal = looksTemporal(s.points.map((p) => p.datum?.[o.start ?? 'start']));
+      const fmt = (v: number) => (temporal ? new Date(v).toLocaleDateString(f.locale, { month: 'short', day: 'numeric', year: 'numeric' }) : f.number(v, o.numberFormat));
+      return `${s.label}: ${plural(s.points.length, 'range')} from ${fmt(minOf(starts))} to ${fmt(maxOf(ends))}.`;
+    }),
   createRenderer: (d) => new RangeBarRenderer(d),
 };
 
@@ -420,6 +475,22 @@ export const waterfallSeries: SeriesDefinition<WaterfallSeriesOptions> = {
     }
     return { x: { values: uniqueValues(xs), preferredType: 'band', requiresBand: true }, y: { values: ys, preferredType: 'linear', includeZero: true } };
   },
+  describeItem(s, p, f, ctx) {
+    const isTotal = !!(s.options.totalField && p.datum?.[s.options.totalField]);
+    if (isTotal) return `${xText(s, p.x, ctx)}: total ${valueText(s, p.y, f, p.index)}`;
+    const v = p.y ?? 0;
+    return `${xText(s, p.x, ctx)}: ${v > 0 ? 'plus ' : v < 0 ? 'minus ' : ''}${valueText(s, Math.abs(v), f, p.index)}, running total ${valueText(s, p.y1 ?? 0, f)}`;
+  },
+  summarize: (series, f, ctx) =>
+    summarizeEach(series, (s) => {
+      const steps = s.points.filter((p) => !(s.options.totalField && p.datum?.[s.options.totalField]));
+      if (!s.points.length) return `${s.label}: no steps.`;
+      const last = s.points[s.points.length - 1];
+      const ups = steps.filter((p) => (p.y ?? 0) > 0);
+      const downs = steps.filter((p) => (p.y ?? 0) < 0);
+      const big = steps.reduce<SeriesPoint | null>((a, p) => (!a || Math.abs(p.y ?? 0) > Math.abs(a.y ?? 0) ? p : a), null);
+      return `${plural(steps.length, 'step')}: ${ups.length} increases and ${downs.length} decreases, ending at ${valueText(s, last.y1 ?? 0, f)}.${big ? ` Largest change: ${xText(s, big.x, ctx)}, ${valueText(s, big.y, f)}.` : ''}`;
+    }),
   createRenderer: (d) => new WaterfallRenderer(d),
 };
 
@@ -537,6 +608,21 @@ export const boxplotSeries: SeriesDefinition<BoxplotSeriesOptions> = {
     const n = (v: number) => f.number(v, s.options.numberFormat);
     return `min ${n(st.min)} · Q1 ${n(st.q1)} · med ${n(st.median)} · Q3 ${n(st.q3)} · max ${n(st.max)}`;
   },
+  describeItem(s, p, f, ctx) {
+    const st = p.datum?.__stats as BoxStats;
+    const n = (v: number) => f.number(v, s.options.numberFormat ?? ',.4~r');
+    const out = st.outliers.length ? `, ${plural(st.outliers.length, 'outlier')}` : '';
+    return `${xText(s, p.x, ctx)}: min ${n(st.min)}, Q1 ${n(st.q1)}, median ${n(st.median)}, Q3 ${n(st.q3)}, max ${n(st.max)}${out}`;
+  },
+  summarize: (series, f, ctx) =>
+    summarizeEach(series, (s) => {
+      if (!s.points.length) return `${s.label}: no groups.`;
+      const med = (p: SeriesPoint) => (p.datum?.__stats as BoxStats).median;
+      const hi = s.points.reduce((a, p) => (med(p) > med(a) ? p : a));
+      const lo = s.points.reduce((a, p) => (med(p) < med(a) ? p : a));
+      const n = (v: number) => f.number(v, s.options.numberFormat ?? ',.4~r');
+      return `${plural(s.points.length, 'group')}: ${listText(s.points.slice(0, 6).map((p) => xText(s, p.x, ctx)))}${s.points.length > 6 ? ' and more' : ''}. Highest median ${n(med(hi))} (${xText(s, hi.x, ctx)}), lowest median ${n(med(lo))} (${xText(s, lo.x, ctx)}).`;
+    }),
   createRenderer: (d) => new BoxplotRenderer(d),
 };
 

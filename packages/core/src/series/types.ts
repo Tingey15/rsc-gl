@@ -167,4 +167,24 @@ export interface SeriesDefinition<O extends BaseSeriesOptions = BaseSeriesOption
   legendEntries?(series: ResolvedSeries<O>[]): LegendEntry[];
   /** Formats a value for tooltips / legends. */
   formatValue?(series: ResolvedSeries<O>, point: SeriesPoint, formatter: Formatter): string;
+  /**
+   * The sentence a screen reader announces when keyboard focus lands on an item,
+   * e.g. "Chrome, 58%, 5,200 of 8,900" for a pie slice or "From A to B, 120" for a
+   * sankey link. Without it the chart announces "{series}, {category}, {value}".
+   * `ctx` formats x values the way the item's axis does (cartesian series).
+   */
+  describeItem?(series: ResolvedSeries<O>, point: SeriesPoint, formatter: Formatter, ctx?: DescribeContext): string;
+  /**
+   * A short summary of every visible series of this type for the chart's generated
+   * description (min, max and trend for lines, total and largest share for pies...).
+   */
+  summarize?(series: ResolvedSeries<O>[], formatter: Formatter, ctx?: DescribeContext): string;
+  /** ↑ / ↓ move keyboard focus to the nearest item above / below (grids such as heatmaps) instead of to another series. */
+  spatialNavigation?: boolean;
+}
+
+/** Helpers handed to `describeItem` / `summarize`. */
+export interface DescribeContext {
+  /** Formats an x (category, time or number) value as the series' axis shows it in tooltips. */
+  formatX(series: ResolvedSeries, value: DomainValue): string;
 }

@@ -45,6 +45,8 @@ code, pre { font-family: ui-monospace, monospace; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 10px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .seg button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.seg button:not([aria-pressed='true']):not(:disabled):hover { color: var(--text); }
+.seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .icon-btn { border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); width: 34px; height: 34px; border-radius: 8px; cursor: pointer; font-size: 16px; }
 /* Menu button: three bars that turn into a cross while the drawer is open (phones only). */
 .menu-btn { display: none; align-items: center; justify-content: center; flex: none; }
@@ -73,6 +75,22 @@ code, pre { font-family: ui-monospace, monospace; }
 .badge[data-kind='new'] { background: rgba(34, 168, 132, 0.14); color: #1f9d62; }
 
 .content { padding: 36px 48px 120px; min-width: 0; max-width: 1080px; }
+/* "What D3 cannot do" table: three columns, stacked into cards on phones. */
+.beyond { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+.beyond th, .beyond td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.beyond thead th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
+.beyond tbody th { font-weight: 700; min-width: 130px; }
+@media (max-width: 640px) {
+  .beyond thead { display: none; }
+  .beyond tbody tr { display: block; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
+  .beyond tbody th, .beyond tbody td { display: block; border-bottom: 0; padding: 6px 12px; }
+  .beyond tbody th { padding-top: 10px; }
+  .beyond tbody td:last-child { padding-bottom: 10px; }
+  .beyond td::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); margin-bottom: 2px; }
+}
+/* Shown while a page's code loads; fades in late so fast loads never flash it. */
+.page-loading { padding: 48px 0; color: var(--muted); font-size: 14px; animation: page-loading-in 0.2s ease 0.3s both; }
+@keyframes page-loading-in { from { opacity: 0; } to { opacity: 1; } }
 .content h1 { font-size: 34px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.02em; }
 .content .lede { font-size: 17px; color: var(--muted); margin: 0 0 28px; max-width: 760px; }
 .content h2 { font-size: 23px; margin: 44px 0 10px; letter-spacing: -0.01em; scroll-margin-top: 72px; }
@@ -94,14 +112,22 @@ h2:hover .anchor, h3:hover .anchor { opacity: 1; }
 .btn { border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); padding: 4px 10px; border-radius: 7px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .btn:hover { border-color: var(--accent); color: var(--accent); }
 .btn[data-primary='true'] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled, .btn[aria-disabled='true'], .seg button:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:disabled:hover, .btn[aria-disabled='true']:hover { border-color: var(--border); color: var(--text); }
+.btn[data-primary='true']:disabled:hover, .btn[data-primary='true'][aria-disabled='true']:hover { border-color: var(--accent); color: #fff; }
+/* Text for screen readers only. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* Shown over a map when the wheel scrolls the page instead of zooming. */
+.map-hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 5; padding: 6px 12px; border-radius: 8px; background: rgba(15, 18, 28, 0.82); color: #fff; font-size: 12.5px; font-weight: 600; pointer-events: none; white-space: nowrap; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
 
 /* Option explanations: a "?" that opens on hover or keyboard focus. */
 .option-with-tip { display: inline-flex; align-items: center; gap: 2px; }
 .info-tip { position: relative; display: inline-flex; margin-left: 3px; }
 .info-tip-btn { width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); font: inherit; font-size: 10.5px; font-weight: 700; line-height: 1; cursor: help; }
 .info-tip-btn:hover, .info-tip-btn:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
-.info-tip-pop { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); z-index: 50; width: max-content; max-width: min(300px, 80vw); padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); font-size: 12.5px; font-weight: 400; line-height: 1.5; text-align: left; white-space: normal; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.12s ease, visibility 0.12s; }
-.info-tip:hover .info-tip-pop, .info-tip-btn:focus-visible + .info-tip-pop { opacity: 1; visibility: visible; }
+.info-tip-pop { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); z-index: 50; width: max-content; max-width: min(300px, 80vw); padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); font-size: 12.5px; font-weight: 400; line-height: 1.5; text-align: left; white-space: normal; display: none; }
+/* Closed tips take no layout space, so one near the page edge can't widen the page. */
+.info-tip:hover .info-tip-pop, .info-tip-btn:focus-visible + .info-tip-pop { display: block; }
 
 pre.code { margin: 0; padding: 16px 18px; background: var(--code-bg); color: var(--code-text); font-size: 13px; line-height: 1.6; overflow: auto; max-height: 560px; }
 .code-block { border-radius: var(--radius); overflow: hidden; margin: 14px 0 22px; border: 1px solid var(--border); }

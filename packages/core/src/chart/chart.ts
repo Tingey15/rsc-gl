@@ -14,7 +14,9 @@ import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { RectMark, type RectAttrs } from '../marks/rect-mark';
 import { isOrdinal, type DomainValue } from '../scales/scales';
 import { formatSeriesValue } from '../series/format-value';
+import { plainX } from '../a11y/describe';
 import type {
+  DescribeContext,
   HitResult,
   LayoutContext,
   LegendEntry,
@@ -28,6 +30,8 @@ import type {
 } from '../series/types';
 import { resolveColor, resolvePalette, withAlpha } from '../theme/colors';
 import { getTheme, type ChartTheme } from '../theme/theme';
+import { withMorphSource, type MorphSource } from '../marks/morph-source';
+import { loaderFrame, type LoaderFrame, type LoaderSeries } from './loaders';
 import type { ChartPlugin, PlotPoint } from './plugin';
 import { SvgContext } from '../svg/svg-context';
 import { xml } from '../svg/svg';
@@ -60,6 +64,17 @@ interface HighlightState {
 }
 
 const FADE_MS = 180;
+
+/** Readable names of series types for generated descriptions. */
+const TYPE_NAMES: Record<string, string> = { rangeBar: 'range bar', radialBar: 'radial bar', radialLine: 'radial line', morph: 'morphing', histogram2d: '2D histogram' };
+/** Data tables are built ahead of time up to this many points (larger ones on demand). */
+const TABLE_AUTO_POINTS = 20_000;
+/** Rows shown in the data table. */
+const TABLE_MAX_ROWS = 500;
+/** Tables up to this many rows are part of the chart's `aria-describedby`. */
+const TABLE_DESCRIBE_ROWS = 30;
+/** Series up to this size skip items without an on-screen anchor during keyboard navigation. */
+const NAV_CHECK_MAX = 20_000;
 
 /** Datum of a point, when it has one. */
 const datumOf = (s: ResolvedSeries, dataIndex: number) => pointOf(s, dataIndex)?.datum;
@@ -139,6 +154,12 @@ export class Chart implements Renderable {
   private height = 0;
   private dpr = 1;
   private firstRender = true;
+  /** Loading spinner drawn on the overlay: when it started, and when it began fading after loading ended. */
+  private spinner: { start: number; endedAt?: number } | null = null;
+  /** Series the loader is drawn for (types and colors). */
+  private loaderSeries: LoaderSeries[] = [];
+  /** The loader → chart hand-off in progress: series labels wait until the marks arrive. */
+  private handoff: { start: number; duration: number } | null = null;
   private destroyed = false;
   private hiddenInternal = new Set<string>();
   private hidden = new Set<string>();
@@ -169,6 +190,20 @@ export class Chart implements Renderable {
   private textFont = '';
   private transitionEnd = 0;
 
+  /* Accessibility layer: generated summary, data table, shortcut help, sonification. */
+  private static a11yIds = 0;
+  private readonly summaryEl: HTMLElement;
+  private readonly tableEl: HTMLElement;
+  private readonly helpEl: HTMLElement;
+  private readonly tableButton: HTMLButtonElement;
+  private tableVisible = false;
+  private helpVisible = false;
+  private a11yTimer: ReturnType<typeof setTimeout> | null = null;
+  private a11yText = '';
+  /** Keyboard-reachable point positions per series id (null: every position), rebuilt after each layout. */
+  private navCache = new Map<string, number[] | null>();
+  private sound: { ctx: AudioContext; stop(): void } | null = null;
+
   constructor(container: HTMLElement, options: ChartOptions, config: ChartConfig) {
     injectStyles(container.ownerDocument);
     this.options = options;
@@ -196,8 +231,34 @@ export class Chart implements Renderable {
     this.liveRegion = document.createElement('div');
     this.liveRegion.className = 'rgl-sr';
     this.liveRegion.setAttribute('aria-live', 'polite');
+    const uid = `rgl-a11y-${++Chart.a11yIds}`;
+    this.summaryEl = document.createElement('div');
+    this.summaryEl.className = 'rgl-sr';
+    this.summaryEl.id = `${uid}-summary`;
+    this.tableEl = document.createElement('div');
+    this.tableEl.className = 'rgl-sr';
+    this.tableEl.id = `${uid}-table`;
+    this.tableEl.setAttribute('role', 'region');
+    this.tableEl.setAttribute('aria-label', 'Chart data');
+    this.helpEl = document.createElement('div');
+    this.helpEl.className = 'rgl-panel';
+    this.helpEl.id = `${uid}-help`;
+    this.helpEl.hidden = true;
+    this.helpEl.setAttribute('role', 'note');
+    this.tableButton = document.createElement('button');
+    this.tableButton.type = 'button';
+    this.tableButton.className = 'rgl-table-button';
+    this.tableButton.textContent = 'Data table';
+    this.tableButton.setAttribute('aria-controls', this.tableEl.id);
+    this.tableButton.setAttribute('aria-expanded', 'false');
+    this.tableButton.hidden = true;
+    this.tableButton.addEventListener('click', () => this.toggleDataTable());
+    // Panels scroll and take clicks without hovering, zooming or clicking the marks below.
+    for (const el of [this.tableEl, this.helpEl, this.tableButton])
+      for (const ev of ['pointermove', 'pointerdown', 'click', 'wheel', 'dblclick'] as const) el.addEventListener(ev, (e) => e.stopPropagation());
+    this.root.setAttribute('aria-describedby', this.summaryEl.id);
     this.tooltipEl = this.tooltip.el;
-    this.plotEl.append(this.gpuCanvas, this.overlay, this.tooltip.el, this.stateEl, this.liveRegion);
+    this.plotEl.append(this.gpuCanvas, this.overlay, this.tooltip.el, this.stateEl, this.liveRegion, this.summaryEl, this.tableEl, this.helpEl, this.tableButton);
     this.legend = new LegendView({
       onToggle: (e) => this.toggleEntry(e.id),
       onHover: (e) => {
@@ -390,36 +451,54 @@ export class Chart implements Renderable {
     return typeof t === 'string' ? t : t?.text;
   }
 
-  /** Composites the GPU canvas, overlay and chrome into an image. */
-  async toDataURL(type: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png', quality = 0.92): Promise<string> {
-    const canvas = await this.toCanvas();
+  /** Composites the GPU canvas, overlay and chrome into an image (see `toCanvas` for `pixelRatio`). */
+  async toDataURL(type: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png', quality = 0.92, options: { pixelRatio?: number; background?: boolean } = {}): Promise<string> {
+    const canvas = await this.toCanvas(options);
     return canvas.toDataURL(type, quality);
   }
 
-  async toBlob(type: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png', quality = 0.92): Promise<Blob> {
-    const canvas = await this.toCanvas();
+  async toBlob(type: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png', quality = 0.92, options: { pixelRatio?: number; background?: boolean } = {}): Promise<Blob> {
+    const canvas = await this.toCanvas(options);
     return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('export failed'))), type, quality));
   }
 
-  async toCanvas(): Promise<HTMLCanvasElement> {
+  /**
+   * Composites the GPU canvas, overlay and chrome into a canvas.
+   * `pixelRatio` (default: the screen's) re-renders the GPU surface at that
+   * ratio, so lines and text stay crisp in high-resolution exports; it is capped
+   * by the device's texture size. `background: false` keeps it transparent.
+   */
+  async toCanvas(options: { pixelRatio?: number; background?: boolean } = {}): Promise<HTMLCanvasElement> {
     if (!this.surface) throw new Error('Chart is not rendered yet');
     const rootRect = this.root.getBoundingClientRect();
     const plotRect = this.plotEl.getBoundingClientRect();
-    const dpr = this.dpr;
+    const screenDpr = this.dpr;
+    const maxSide = this.device?.limits.maxTextureSize ?? 4096;
+    const want = options.pixelRatio && options.pixelRatio > 0 ? options.pixelRatio : screenDpr;
+    const dpr = Math.max(0.25, Math.min(want, maxSide / Math.max(1, this.width, this.height)));
     const out = document.createElement('canvas');
     out.width = Math.round(rootRect.width * dpr);
     out.height = Math.round(rootRect.height * dpr);
     const g = out.getContext('2d')!;
     g.scale(dpr, dpr);
-    const bg = this.options.backgroundColor && this.options.backgroundColor !== 'transparent' ? this.options.backgroundColor : this.theme.scheme === 'dark' ? '#1b1b1f' : '#ffffff';
-    g.fillStyle = bg;
-    g.fillRect(0, 0, rootRect.width, rootRect.height);
-    // Render synchronously so the drawing buffer is valid for the copy.
-    this.renderFrame(performance.now() + 1e6, true);
+    if (options.background !== false) {
+      g.fillStyle = this.options.backgroundColor && this.options.backgroundColor !== 'transparent' ? this.options.backgroundColor : this.theme.scheme === 'dark' ? '#1b1b1f' : '#ffffff';
+      g.fillRect(0, 0, rootRect.width, rootRect.height);
+    }
     const ox = plotRect.left - rootRect.left;
     const oy = plotRect.top - rootRect.top;
-    g.drawImage(this.gpuCanvas, ox, oy, plotRect.width, plotRect.height);
-    g.drawImage(this.overlay, ox, oy, plotRect.width, plotRect.height);
+    // Render synchronously (at the export ratio) so the drawing buffer is valid for the copy.
+    this.dpr = dpr;
+    try {
+      this.renderFrame(performance.now() + 1e6, true);
+      g.drawImage(this.gpuCanvas, ox, oy, plotRect.width, plotRect.height);
+      g.drawImage(this.overlay, ox, oy, plotRect.width, plotRect.height);
+    } finally {
+      if (dpr !== screenDpr) {
+        this.dpr = screenDpr;
+        this.engine.invalidate(this);
+      }
+    }
     // Title and legend (simplified re-draw of the HTML chrome).
     g.fillStyle = this.theme.textColor;
     g.textBaseline = 'top';
@@ -447,9 +526,10 @@ export class Chart implements Renderable {
 
   /**
    * True vector export: marks, axes, labels, annotations, title and legend
-   * as an SVG document (final animation state).
+   * as an SVG document (final animation state). `background: false` leaves out
+   * the background rectangle (for composing several charts into one document).
    */
-  toSVG(): string {
+  toSVG(options: { background?: boolean } = {}): string {
     const ctx = this.ctx;
     if (!ctx) throw new Error('Chart is not rendered yet');
     const now = performance.now() + 1e6;
@@ -461,7 +541,7 @@ export class Chart implements Renderable {
     const oy = plotRect.top - rootRect.top;
     const t = this.theme;
     const bg = this.options.backgroundColor && this.options.backgroundColor !== 'transparent' ? this.options.backgroundColor : t.scheme === 'dark' ? '#1b1b1f' : '#ffffff';
-    const parts: string[] = [`<rect width="${W}" height="${H}" fill="${xml(bg)}"/>`];
+    const parts: string[] = options.background === false ? [] : [`<rect width="${W}" height="${H}" fill="${xml(bg)}"/>`];
     const title = this.titleEl.querySelector('.rgl-title-main')?.textContent;
     if (title) parts.push(`<text x="8" y="18" font-family="${xml(t.fontFamily)}" font-size="${t.titleFontSize}" font-weight="700" fill="${xml(t.textColor)}">${xml(title)}</text>`);
     const plot = ctx.plot;
@@ -496,8 +576,9 @@ export class Chart implements Renderable {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   }
 
-  async download(fileName?: string): Promise<void> {
-    const url = await this.toDataURL('image/png');
+  /** Downloads a PNG; `pixelRatio` (e.g. 3) gives a sharper, larger image than the screen's. */
+  async download(fileName?: string, options: { pixelRatio?: number } = {}): Promise<void> {
+    const url = await this.toDataURL('image/png', 0.92, options);
     const a = document.createElement('a');
     const title = typeof this.options.title === 'string' ? this.options.title : this.options.title?.text;
     a.download = `${fileName ?? title ?? 'chart_export'}.png`;
@@ -507,6 +588,8 @@ export class Chart implements Renderable {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.a11yTimer) clearTimeout(this.a11yTimer);
+    this.sound?.stop();
     this.offImages();
     this.engine.remove(this);
     this.resizeObserver.disconnect();
@@ -530,6 +613,8 @@ export class Chart implements Renderable {
     this.width = r.width;
     this.height = r.height;
     this.dpr = window.devicePixelRatio || 1;
+    // The GPU spinner replaces the HTML one once a device exists.
+    if (this.options.loading) this.applyChrome();
     this.relayout(true);
   }
 
@@ -607,11 +692,115 @@ export class Chart implements Renderable {
     }
 
     if (o.loading) {
-      this.stateEl.innerHTML = `<div class="rgl-spinner"></div><div>${o.loadingText ?? 'Loading…'}</div>`;
+      // With a GPU device the spinner is drawn on the overlay (so it can morph into the chart);
+      // the HTML spinner covers the time before the device exists and the 'none' mode.
+      const gpuSpinner = this.device && this.loadingMode() !== 'none';
+      this.stateEl.innerHTML = gpuSpinner
+        ? `<span class="rgl-sr">${xml(o.loadingText ?? 'Loading…')}</span>`
+        : `<div class="rgl-spinner"></div><div>${xml(o.loadingText ?? 'Loading…')}</div>`;
       this.stateEl.style.display = '';
     } else {
       this.stateEl.style.display = 'none';
     }
+    this.root.setAttribute('aria-busy', String(!!o.loading));
+    this.applyA11yChrome();
+  }
+
+  /** How the chart moves from its loading state to data. */
+  private loadingMode(): 'morph' | 'fade' | 'none' {
+    const m = this.options.loadingAnimation ?? 'morph';
+    if (m === 'none') return 'none';
+    // Without motion the marks just fade in.
+    return m === 'morph' && !prefersReducedMotion() && this.options.animation !== false ? 'morph' : 'fade';
+  }
+
+  /**
+   * Picks what the loader shows: the visible series' types and colors. Before any data has
+   * arrived the series are known only from the options, in palette colors.
+   */
+  private chooseLoaderSeries(all: ResolvedSeries[]): void {
+    const vis = all.filter((s) => !this.hidden.has(s.id));
+    if (vis.length) {
+      this.loaderSeries = vis.slice(0, 8).map((s) => ({ index: s.index, type: s.type, css: s.colorCss, rgba: s.color }));
+      return;
+    }
+    const pal = resolvePalette(this.options.colors, this.theme.scheme);
+    this.loaderSeries = this.options.series.slice(0, 8).map((so, i) => ({ index: i, type: so.type, css: pal[i % pal.length], rgba: resolveColor(pal[i % pal.length], this.theme.scheme) }));
+  }
+
+  /**
+   * Colors the spinner, orbit and wave draw with: one per series; a lone line keeps its color; a
+   * lone series of many items (bars, slices, cells) spins in the first palette colors.
+   */
+  private loaderLanes(): { lanes: { css: string; rgba: [number, number, number, number] }[]; laneOf: (si: number) => number } {
+    const s = this.loaderSeries;
+    if (s.length >= 2) {
+      const at = new Map(s.map((x, i) => [x.index, i]));
+      return { lanes: s.map((x) => ({ css: x.css, rgba: x.rgba })), laneOf: (si) => at.get(si) ?? 0 };
+    }
+    if (s.length === 1 && ['line', 'area', 'radialLine', 'radar'].includes(s[0].type)) return { lanes: [{ css: s[0].css, rgba: s[0].rgba }], laneOf: () => 0 };
+    const pal = resolvePalette(this.options.colors, this.theme.scheme).slice(0, 4);
+    return { lanes: pal.map((css) => ({ css, rgba: resolveColor(css, this.theme.scheme) })), laneOf: () => 0 };
+  }
+
+  /** True when the chart's bars run along x. */
+  private horizontalBars(): boolean {
+    return this.options.series.some((s) => s.type === 'bar' && (s as { layout?: string }).layout === 'horizontal');
+  }
+
+  /** The loader (see `loaders.ts`); frozen at the hand-off instant while it dissolves. */
+  private loader(plot: Rect, now: number): LoaderFrame {
+    const at = this.spinner?.endedAt ?? now;
+    // With reduced motion the loader holds still (no turning, orbiting or shimmer).
+    const t = prefersReducedMotion() ? 0 : at - (this.spinner?.start ?? at);
+    const horizontal = this.horizontalBars();
+    // Known categories: ghost bars stand in the real bar slots.
+    const axis = horizontal ? this.cartesian?.yAxes[0] : this.cartesian?.xAxes[0];
+    const bw = axis && isOrdinal(axis.scaleType) ? axis.scale.bandwidth() : 0;
+    const bands = bw > 0 && axis!.scale.domain().length ? axis!.scale.domain().map((v) => ({ pos: axis!.scale.map(v as never) + bw / 2, size: bw })) : undefined;
+    const { lanes, laneOf } = this.loaderLanes();
+    return loaderFrame({
+      style: this.options.loadingStyle ?? 'skeleton',
+      plot,
+      t,
+      dark: this.theme.scheme === 'dark',
+      series: this.loaderSeries,
+      lanes,
+      laneOf,
+      horizontal,
+      bands,
+    });
+  }
+
+  /** The hand-off source: the loader now, anchored on the real value baseline. */
+  private morphSourceAt(plot: Rect, now: number): MorphSource {
+    const horizontal = this.horizontalBars();
+    let base = horizontal ? plot.x : plot.y + plot.height;
+    const axis = horizontal ? this.cartesian?.xAxes[0] : this.cartesian?.yAxes[0];
+    if (axis && !isOrdinal(axis.scaleType)) {
+      const z = axis.scale.map(0 as never);
+      if (Number.isFinite(z)) base = horizontal ? Math.min(plot.x + plot.width, Math.max(plot.x, z)) : Math.min(plot.y + plot.height, Math.max(plot.y, z));
+    }
+    return this.loader(plot, now).source(base);
+  }
+
+  /** Draws the loader while loading; after the hand-off it dissolves while the marks leave it. */
+  private drawSpinner(g: CanvasRenderingContext2D, now: number, exporting = false): boolean {
+    const sp = this.spinner;
+    const ctx = this.ctx;
+    if (!sp || !ctx) return false;
+    // The skeleton fades out under the settling marks; other loaders hand over at once, since the
+    // marks start exactly where they were drawn.
+    const out = (this.options.loadingStyle ?? 'skeleton') === 'skeleton' ? 260 : 120;
+    const u = sp.endedAt === undefined ? 0 : Math.min(1, (now - sp.endedAt) / out);
+    const fade = 1 - u * u * (3 - 2 * u);
+    if (fade <= 0) {
+      if (!exporting) this.spinner = null;
+      return false;
+    }
+    this.loader(ctx.plot, now).draw(g, fade);
+    // With reduced motion a running loader is a still image: no need to redraw every frame.
+    return sp.endedAt !== undefined || !prefersReducedMotion();
   }
 
   /* ------------------------------------------------------------------ layout */
@@ -758,7 +947,25 @@ export class Chart implements Renderable {
     this.prevCartesian = this.cartesian;
     const cart = this.cartesian;
     const anim = typeof o.animation === 'object' ? o.animation : {};
-    let transition = this.transition(animate || this.firstRender);
+    // Loading: marks step aside for the spinner; when it ends they enter from it.
+    const mode = this.loadingMode();
+    const hideMarks = !!o.loading && mode !== 'none';
+    let morphFrom: MorphSource | null = null;
+    let replayEntrance = false;
+    if (hideMarks && !this.spinner) this.spinner = { start: now };
+    else if (hideMarks && this.spinner?.endedAt !== undefined) this.spinner = { start: now };
+    if (hideMarks) this.chooseLoaderSeries(all);
+    else if (!o.loading && this.spinner && this.spinner.endedAt === undefined) {
+      const hasData = all.some((s) => s.points.length > 0 || !!(s.options as { positions?: unknown }).positions);
+      if (hasData) {
+        // The real series (their colors, and whether they exist at all) are known now.
+        this.chooseLoaderSeries(all);
+        if (mode === 'morph') morphFrom = this.morphSourceAt(plot, now);
+        else replayEntrance = true;
+        this.spinner = { ...this.spinner, endedAt: now };
+      } else this.spinner = null;
+    }
+    let transition = this.transition(animate || this.firstRender || replayEntrance || !!morphFrom);
     if (override && !this.firstRender) {
       transition = prefersReducedMotion() || this.options.animation === false ? { ...override, duration: 0 } : override;
       this.activeTransition = transition;
@@ -771,11 +978,24 @@ export class Chart implements Renderable {
       // Entrances run a little longer (pie sweeps, line reveals).
       this.transitionEnd = now + transition.duration * (this.firstRender ? 1.3 : 1);
     }
+    if (hideMarks && transition.duration > 0) {
+      // Marks on screen step aside quickly for the loader, whatever the chart's own duration.
+      transition = { ...transition, duration: Math.min(transition.duration, 300), stagger: 0 };
+    }
+    if (morphFrom && transition.duration > 0) {
+      // The hand-off takes the loader's easing and stagger. Marks leaving a spinner, orbit or wave
+      // travel further than ones settling out of the skeleton, so those get a little longer.
+      const min = (this.options.loadingStyle ?? 'skeleton') === 'skeleton' ? 950 : 1300;
+      transition = { ...transition, duration: Math.max(transition.duration, min), easing: morphFrom.easing, stagger: morphFrom.stagger };
+      this.handoff = { start: now, duration: transition.duration };
+      this.activeTransition = transition;
+      this.transitionEnd = now + transition.duration;
+    }
     const ctx: LayoutContext = {
       now,
       transition,
       firstRender: this.firstRender,
-      enterAnimation: this.firstRender && anim.enter !== false && transition.duration > 0,
+      enterAnimation: (this.firstRender || replayEntrance) && !morphFrom && anim.enter !== false && transition.duration > 0,
       theme: this.theme,
       scheme,
       formatter: this.formatter,
@@ -796,7 +1016,9 @@ export class Chart implements Renderable {
         r = this.defs.get(type)!.createRenderer(this.device);
         this.renderers.set(type, r);
       }
-      r.layout(list, ctx);
+      // While loading, series lay out as hidden (their marks fade away); the morph pass starts new marks on the ring.
+      const laid = hideMarks ? list.map((s) => ({ ...s, hidden: true })) : list;
+      withMorphSource(morphFrom, () => r!.layout(laid, ctx));
     }
     for (const [type, r] of this.renderers) {
       if (!byType.has(type)) {
@@ -868,13 +1090,13 @@ export class Chart implements Renderable {
   }
 
   /** Axis layout with tick positions / opacity interpolated for the current frame. */
-  private displayAxes(now: number): CartesianLayout | null {
+  private displayAxes(now: number, exporting = false): CartesianLayout | null {
     const cart = this.cartesian;
     const ta = this.tickAnim;
     if (!cart || !ta) return cart;
     const raw = Math.min(1, (now - ta.start) / ta.t.duration);
     if (raw >= 1) {
-      this.tickAnim = null;
+      if (!exporting) this.tickAnim = null;
       return cart;
     }
     const e = ease(raw, EASING_ID[ta.t.easing]);
@@ -925,11 +1147,355 @@ export class Chart implements Renderable {
     const set = (label: string) => {
       if (this.root.getAttribute('aria-label') !== label) this.root.setAttribute('aria-label', label);
     };
+    this.navCache.clear();
+    this.applyA11yChrome();
+    this.scheduleA11y();
     if (o.description) return set(o.description);
-    const types = [...new Set(this.series.map((s) => s.type))].join(' and ');
-    const names = this.series.filter((s) => !s.hidden).map((s) => s.label);
+    const types = [...new Set(this.series.map((s) => TYPE_NAMES[s.type] ?? s.type))].join(' and ');
+    const shown = this.series.filter((s) => !s.hidden);
+    // Generated ids ("pie-0", "sankey") say nothing: leave them out.
+    const generated = (s: ResolvedSeries) => s.label === s.type || (s.label.startsWith(`${s.type}-`) && /^\d+$/.test(s.label.slice(s.type.length + 1)));
+    const named = shown.filter((s) => !generated(s)).map((s) => s.label);
     const title = typeof o.title === 'string' ? o.title : o.title?.text;
-    set(`${title ? `${title}. ` : ''}${types} chart with ${names.length} series${names.length ? `: ${names.slice(0, 8).join(', ')}` : ''}.`);
+    const what = `${types} chart${named.length ? ` with ${shown.length} series: ${named.slice(0, 8).join(', ')}${named.length > 8 ? ' and more' : ''}` : shown.length > 1 ? ` with ${shown.length} series` : ''}.`;
+    set(`${title ? `${title}. ` : ''}${what.charAt(0).toUpperCase()}${what.slice(1)}`);
+  }
+
+  /* ------------------------------------------------------------------ accessibility */
+
+  /** Keyboard shortcut attributes and the optional visible "Data table" button. */
+  private applyA11yChrome(): void {
+    const o = this.options;
+    const keys = o.keyboardNavigation === false ? '' : `ArrowLeft ArrowRight ArrowUp ArrowDown Home End PageUp PageDown Enter Escape T ?${o.sonification ? ' S' : ''}`;
+    if (keys) {
+      if (this.root.getAttribute('aria-keyshortcuts') !== keys) this.root.setAttribute('aria-keyshortcuts', keys);
+    } else this.root.removeAttribute('aria-keyshortcuts');
+    this.tableButton.hidden = !o.dataTableButton;
+  }
+
+  /**
+   * Rebuilds the generated summary and the data table shortly after layout
+   * (throttled, so streaming charts don't rebuild them every frame).
+   */
+  private scheduleA11y(): void {
+    if (this.a11yTimer || typeof setTimeout === 'undefined') return;
+    this.a11yTimer = setTimeout(() => {
+      this.a11yTimer = null;
+      if (this.destroyed) return;
+      this.updateSummary();
+      if (this.tableVisible || this.totalPoints() <= TABLE_AUTO_POINTS) this.buildTable();
+      else this.tableEl.textContent = 'Large data set: press T to build the data table.';
+    }, 250);
+  }
+
+  private totalPoints(): number {
+    return this.series.reduce((a, s) => a + (s.hidden ? 0 : pointCount(s)), 0);
+  }
+
+  /** Formats x values the way the item's category axis does (for `describeItem` / `summarize`). */
+  private describeContext(): DescribeContext {
+    return {
+      formatX: (s, v) => {
+        const def = this.defs.get(s.type);
+        const horizontal = (s.options as { layout?: string }).layout === 'horizontal';
+        const axis = def?.coordinates === 'cartesian' ? (horizontal ? this.ctx?.yAxis(s.yAxisId) : this.ctx?.xAxis(s.xAxisId)) : undefined;
+        try {
+          if (axis) return axis.format(v, 'tooltip');
+        } catch {
+          /* fall through to plain text */
+        }
+        return plainX(v);
+      },
+    };
+  }
+
+  /**
+   * The generated description: what the chart shows plus a type-specific
+   * summary (min, max and trend for lines, total and largest share for pies, ...).
+   * Screen readers read it as the chart's description (`aria-describedby`).
+   */
+  describe(): string {
+    const vis = this.series.filter((s) => !s.hidden);
+    const label = this.root.getAttribute('aria-label') ?? '';
+    const byType = new Map<string, ResolvedSeries[]>();
+    for (const s of vis) {
+      if (!byType.has(s.type)) byType.set(s.type, []);
+      byType.get(s.type)!.push(s);
+    }
+    const parts: string[] = [];
+    const ctx = this.describeContext();
+    for (const [type, list] of byType) {
+      const def = this.defs.get(type);
+      try {
+        const text = def?.summarize?.(list as never, this.formatter, ctx);
+        if (text) parts.push(text);
+      } catch {
+        /* a summary is a nicety: never break layout over it */
+      }
+    }
+    if (this.options.keyboardNavigation !== false) parts.push('Use the arrow keys to explore items, T for a data table and ? for all keyboard shortcuts.');
+    return [label.endsWith('.') ? label : `${label}.`, ...parts].filter((t) => t && t !== '.').join(' ');
+  }
+
+  private updateSummary(): void {
+    const text = this.describe();
+    if (text !== this.a11yText) {
+      this.a11yText = text;
+      this.summaryEl.textContent = text;
+    }
+  }
+
+  /** Builds the data table from `getDataRows()` (first rows only for very large data). */
+  private buildTable(): void {
+    const data = this.getDataRows();
+    // One series in long form: its name in every row says nothing.
+    const single = data.columns[0] === 'Series' && data.columns.length === 3 && this.series.filter((s) => !s.hidden).length === 1;
+    const columns = single ? data.columns.slice(1) : data.columns;
+    // Only the rows the table shows are copied (the caption reports the full count).
+    const shown = data.rows.length > TABLE_MAX_ROWS ? data.rows.slice(0, TABLE_MAX_ROWS) : data.rows;
+    const rows = single ? shown.map((r) => r.slice(1)) : shown;
+    const vis = this.series.filter((s) => !s.hidden);
+    const long = single || (columns[0] === 'Series' && columns.length === 3);
+    // Long tables (one row per item) get the tooltip text as a "Details" column when it says more than the value.
+    const details: string[] = [];
+    if (long) {
+      for (const s of vis) {
+        const def = this.defs.get(s.type);
+        for (const p of s.points) {
+          if (details.length >= TABLE_MAX_ROWS) break;
+          let d = '';
+          try {
+            d = def?.formatValue ? def.formatValue(s, p, this.formatter) : '';
+          } catch {
+            /* keep the cell empty */
+          }
+          details.push(d === formatSeriesValue(s, p.y, this.formatter, 'tooltip', p.index) ? '' : d);
+        }
+      }
+    }
+    const withDetails = details.some(Boolean);
+    const dimAxis = this.ctx?.xAxis(vis[0]?.xAxisId);
+    const cellText = (v: unknown, col: number): string => {
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) && dimAxis) return dimAxis.format(new Date(v), 'tooltip');
+      if (typeof v === 'number') {
+        // The series' own format applies to its values only, not to the x / label column.
+        const s = !long ? vis[col - 1] : single && col === columns.length - 1 ? vis[0] : undefined;
+        return s ? formatSeriesValue(s, v, this.formatter, 'tooltip') : this.formatter.number(v);
+      }
+      return String(v);
+    };
+    const doc = this.root.ownerDocument;
+    const table = doc.createElement('table');
+    const caption = doc.createElement('caption');
+    const title = this.titleText();
+    caption.textContent = `${title ? `${title}: data` : 'Chart data'}${data.rows.length > TABLE_MAX_ROWS ? ` (first ${this.formatter.number(TABLE_MAX_ROWS)} of ${this.formatter.number(data.rows.length)} rows)` : ''}`;
+    table.append(caption);
+    const head = table.createTHead().insertRow();
+    for (const c of [...columns, ...(withDetails ? ['Details'] : [])]) {
+      const th = doc.createElement('th');
+      th.scope = 'col';
+      th.textContent = c;
+      head.append(th);
+    }
+    const body = table.createTBody();
+    rows.slice(0, TABLE_MAX_ROWS).forEach((r, ri) => {
+      const tr = body.insertRow();
+      r.forEach((v, ci) => {
+        const cell = doc.createElement(ci === 0 ? 'th' : 'td');
+        if (ci === 0) (cell as HTMLTableCellElement).scope = 'row';
+        cell.textContent = cellText(v, ci);
+        tr.append(cell);
+      });
+      if (withDetails) tr.insertCell().textContent = details[ri] ?? '';
+    });
+    this.tableEl.replaceChildren(table);
+    // Small tables are part of the chart's description; big ones stay one T press away.
+    const describedBy = data.rows.length <= TABLE_DESCRIBE_ROWS ? `${this.summaryEl.id} ${this.tableEl.id}` : this.summaryEl.id;
+    if (this.root.getAttribute('aria-describedby') !== describedBy) this.root.setAttribute('aria-describedby', describedBy);
+  }
+
+  /** Whether the data table is shown on screen (it is always available to screen readers). */
+  get dataTableVisible(): boolean {
+    return this.tableVisible;
+  }
+
+  /** Shows or hides the data table on top of the plot (`T` key, or the "Data table" button). */
+  toggleDataTable(show = !this.tableVisible): void {
+    this.tableVisible = show;
+    if (show) {
+      this.buildTable();
+      this.setHelp(false);
+    }
+    this.tableEl.className = show ? 'rgl-panel rgl-table' : 'rgl-sr';
+    this.tableEl.tabIndex = show ? 0 : -1;
+    this.tableButton.setAttribute('aria-expanded', String(show));
+    this.tableButton.textContent = show ? 'Hide table' : 'Data table';
+    this.announce(show ? 'Data table shown. Press T again to hide it.' : 'Data table hidden.');
+  }
+
+  /** Keyboard shortcuts, as listed by the `?` key. */
+  get keyboardShortcuts(): [string, string][] {
+    return [
+      ['← / →', 'Previous / next item'],
+      ['↑ / ↓', 'Previous / next series'],
+      ['Home / End', 'First / last item (with Ctrl: first / last series)'],
+      ['Page Up / Page Down', 'Jump a tenth of the items'],
+      ['Enter / Space', 'Activate the item'],
+      ['Esc', 'Leave item navigation, close panels'],
+      ['T', 'Show / hide the data table'],
+      ...(this.options.sonification ? ([['S', 'Play the series as tones (again to stop)']] as [string, string][]) : []),
+      ['?', 'Show / hide these shortcuts'],
+    ];
+  }
+
+  private setHelp(show: boolean): void {
+    this.helpVisible = show;
+    this.helpEl.hidden = !show;
+    if (!show) return;
+    const doc = this.root.ownerDocument;
+    const h = doc.createElement('div');
+    h.className = 'rgl-panel-title';
+    h.textContent = 'Keyboard shortcuts';
+    const dl = doc.createElement('dl');
+    for (const [k, a] of this.keyboardShortcuts) {
+      const dt = doc.createElement('dt');
+      dt.textContent = k;
+      const dd = doc.createElement('dd');
+      dd.textContent = a;
+      dl.append(dt, dd);
+    }
+    this.helpEl.replaceChildren(h, dl);
+  }
+
+  /** Announces text through the chart's live region (screen readers read it politely). */
+  announce(text: string): void {
+    // Re-announcing the same sentence needs a change in the region's text.
+    this.liveRegion.textContent = this.liveRegion.textContent === text ? `${text} ` : text;
+  }
+
+  /** Sentence for a focused item: the series type's `describeItem`, the host's override, or the generic one. */
+  describeItem(s: ResolvedSeries, pt: SeriesPoint): string {
+    const def = this.defs.get(s.type);
+    let text = '';
+    try {
+      text = def?.describeItem?.(s, pt, this.formatter, this.describeContext()) ?? '';
+    } catch {
+      text = '';
+    }
+    if (!text) {
+      const tip = this.itemTooltip({ series: s, dataIndex: pt.index, anchor: { x: 0, y: 0 }, distance: 0 }, { x: 0, y: 0 });
+      const it = tip.items[0];
+      text = `${s.label}, ${tip.axisLabel ? `${tip.axisLabel}, ` : ''}${it?.label ? `${it.label}, ` : ''}${it?.formattedValue ?? ''}`;
+    }
+    const custom = this.options.describeItem;
+    return custom ? custom({ seriesId: s.id, dataIndex: pt.index, datum: pt.datum, value: pt.y }, text) : text;
+  }
+
+  /** Positions keyboard focus can land on: drawn, not hidden, with an on-screen anchor. Null when every position is reachable. */
+  private navList(s: ResolvedSeries): number[] | null {
+    if (this.navCache.has(s.id)) return this.navCache.get(s.id)!;
+    const n = pointCount(s);
+    let list: number[] | null = null;
+    // Huge series (typed arrays, millions of points) skip the check: every position is reachable.
+    if (n <= NAV_CHECK_MAX) {
+      const r = this.renderers.get(s.type);
+      const now = performance.now();
+      const ok: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const pt = pointAt(s, i);
+        if (!pt || pt.datum?.__hidden) continue;
+        if (r?.itemAnchor && !r.itemAnchor(s.id, pt.index, now)) continue;
+        ok.push(i);
+      }
+      list = ok.length === n ? null : ok;
+    }
+    this.navCache.set(s.id, list);
+    return list;
+  }
+
+  /** Position of the nearest reachable item above (dir -1) or below (dir 1) the one at `pos`, by on-screen anchors. */
+  private spatialStep(s: ResolvedSeries, pos: number, dir: 1 | -1): number | null {
+    const r = this.renderers.get(s.type);
+    const n = pointCount(s);
+    if (!r?.itemAnchor || n > NAV_CHECK_MAX) return null;
+    const now = performance.now();
+    const at = (i: number) => {
+      const pt = pointAt(s, i);
+      return pt ? r.itemAnchor!(s.id, pt.index, now) : null;
+    };
+    const a0 = at(pos);
+    if (!a0) return null;
+    let best: number | null = null;
+    let bestScore = Infinity;
+    for (const i of this.navList(s) ?? Array.from({ length: n }, (_, k) => k)) {
+      const a = at(i);
+      if (!a) continue;
+      const dy = (a.y - a0.y) * dir;
+      if (dy <= 1) continue;
+      const score = dy + 3 * Math.abs(a.x - a0.x);
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** Plays a series as tones: pitch follows the value, left to right in stereo. */
+  private sonify(s: ResolvedSeries): void {
+    if (this.sound) {
+      this.sound.stop();
+      this.announce('Sound stopped.');
+      return;
+    }
+    const AC = (globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext ?? (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return this.announce('Sound is not available in this browser.');
+    const vals: number[] = [];
+    const nav = this.navList(s);
+    const n = nav ? nav.length : pointCount(s);
+    const take = Math.min(n, 64);
+    for (let k = 0; k < take; k++) {
+      const pt = pointAt(s, nav ? nav[Math.floor((k * n) / take)] : Math.floor((k * n) / take));
+      if (pt && pt.y !== null && Number.isFinite(pt.y)) vals.push(pt.y);
+    }
+    if (!vals.length) return this.announce('Nothing to play.');
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    const ctx = new AC();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    osc.type = 'triangle';
+    osc.connect(gain);
+    (pan ? gain.connect(pan) : gain).connect(ctx.destination);
+    const step = Math.max(0.09, Math.min(0.2, 6 / vals.length));
+    const t0 = ctx.currentTime + 0.05;
+    gain.gain.setValueAtTime(0.0001, t0);
+    vals.forEach((v, i) => {
+      const t = t0 + i * step;
+      // Two octaves from 220 Hz: low values sound low.
+      osc.frequency.setValueAtTime(220 * Math.pow(4, hi > lo ? (v - lo) / (hi - lo) : 0.5), t);
+      pan?.pan.setValueAtTime(vals.length > 1 ? -0.8 + (1.6 * i) / (vals.length - 1) : 0, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + step * 0.9);
+    });
+    const stop = () => {
+      if (this.sound?.ctx !== ctx) return;
+      this.sound = null;
+      try {
+        osc.stop();
+      } catch {
+        /* already stopped */
+      }
+      void ctx.close();
+    };
+    osc.onended = stop;
+    osc.start(t0);
+    osc.stop(t0 + vals.length * step + 0.05);
+    this.sound = { ctx, stop };
+    this.announce(`Playing ${s.label}: ${vals.length} tones, low pitch ${this.formatter.number(lo)}, high pitch ${this.formatter.number(hi)}. Press S to stop.`);
   }
 
   /* ------------------------------------------------------------------ rendering */
@@ -955,7 +1521,8 @@ export class Chart implements Renderable {
     const ph = Math.round(this.height * dpr);
     this.surface.resize(pw, ph);
     const highlight = this.highlightUniform(now);
-    const frame: FrameState = { now, width: this.width, height: this.height, dpr, highlight };
+    // `force` renders a one-off export frame: nothing below may tidy away running hand-offs.
+    const frame: FrameState = { now, width: this.width, height: this.height, dpr, highlight, exporting: force };
     const pass = this.surface.beginFrame({ clearColor: [0, 0, 0, 0] });
     pass.setViewport({ x: 0, y: 0, width: pw, height: ph });
     pass.setScissor(null);
@@ -985,11 +1552,23 @@ export class Chart implements Renderable {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, pw, ph);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const axesNow = this.displayAxes(now);
+    const axesNow = this.displayAxes(now, force);
     if (axesNow) drawAxes(g, axesNow, this.theme);
-    for (const r of this.renderers.values()) r.drawOverlay?.(g, ctx, now);
+    // During the loading hand-off, labels fade in over the last part, as the marks arrive.
+    const ho = this.handoff;
+    const hoT = ho ? (now - ho.start) / ho.duration : 1;
+    if (hoT >= 1 && !force) this.handoff = null;
+    if (hoT < 1) {
+      const a = Math.min(1, Math.max(0, (hoT - 0.6) / 0.4));
+      if (a > 0) {
+        const faded = fadedContext(g, a * a * (3 - 2 * a));
+        for (const r of this.renderers.values()) r.drawOverlay?.(faded, ctx, now);
+        g.globalAlpha = 1;
+      }
+    } else for (const r of this.renderers.values()) r.drawOverlay?.(g, ctx, now);
     for (const p of this.plugins) p.drawOverlay?.(g, ctx, now);
     this.drawFocusRing(g, now);
+    const spinning = this.drawSpinner(g, now, force) || hoT < 1;
 
     let animating = false;
     for (const r of this.renderers.values()) animating ||= r.isAnimating(now);
@@ -997,12 +1576,15 @@ export class Chart implements Renderable {
     for (const p of this.plugins) animating ||= !!p.isAnimating?.(now);
     animating ||= !!this.tickAnim;
     animating ||= this.fadeStart > 0 && now - this.fadeStart < this.fadeMs;
+    animating ||= spinning;
+    // An export frame (force) draws the end state without finishing the animations on screen.
+    if (force) return false;
     if (!animating && this.fadeStart > 0) {
       this.fadeStart = 0;
       this.fadeFrom = this.fadeTo;
     }
     this.emit('render', now);
-    return force ? false : animating;
+    return animating;
   }
 
   private drawAxisHighlight(pass: Parameters<RectMark['draw']>[0], frame: FrameState): void {
@@ -1553,46 +2135,129 @@ export class Chart implements Renderable {
   }
 
   private handleKey(e: KeyboardEvent): void {
-    if (this.options.keyboardNavigation === false) return;
+    if (this.options.keyboardNavigation === false || e.altKey) return;
+    const key = e.key;
+    const plain = !e.ctrlKey && !e.metaKey;
+    // Panels and shortcuts work from anywhere inside the chart; item navigation only on the chart itself.
+    const onRoot = e.target === this.root;
+    // Typing in a field inside the chart (a plugin's input) is not a shortcut.
+    const t = e.target as HTMLElement | null;
+    if (!onRoot && t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const refocus = () => {
+      if (!onRoot) this.root.focus();
+    };
+    if ((key === 't' || key === 'T') && plain) {
+      e.preventDefault();
+      this.toggleDataTable();
+      if (!this.tableVisible) refocus();
+      return;
+    }
+    if (key === '?') {
+      e.preventDefault();
+      this.setHelp(!this.helpVisible);
+      if (this.helpVisible) this.announce(`Keyboard shortcuts. ${this.keyboardShortcuts.map(([k, a]) => `${spokenKeys(k)}: ${a.replace(/ \/ /g, ' or ')}.`).join(' ')}`);
+      return;
+    }
+    if (key === 'Escape' && (this.tableVisible || this.helpVisible)) {
+      e.preventDefault();
+      if (this.tableVisible) this.toggleDataTable(false);
+      this.setHelp(false);
+      refocus();
+      return;
+    }
+    if (!onRoot) return;
     const vis = this.visibleSeries();
     if (!vis.length) return;
-    let f = this.focusIndex ?? { series: 0, point: -1 };
-    const len = (i: number) => (vis[i] ? pointCount(vis[i]) : 0);
-    switch (e.key) {
+    const prev = this.focusIndex;
+    if ((key === 's' || key === 'S') && plain && this.options.sonification) {
+      e.preventDefault();
+      this.sonify(vis[Math.min(prev?.series ?? 0, vis.length - 1)]);
+      return;
+    }
+    const count = (i: number) => {
+      const l = this.navList(vis[i]);
+      return l ? l.length : pointCount(vis[i]);
+    };
+    const posAt = (i: number, rank: number) => this.navList(vis[i])?.[rank] ?? rank;
+    /** Rank of a raw position among the reachable ones (the next reachable one when it is not). */
+    const rankOf = (i: number, pos: number) => {
+      const l = this.navList(vis[i]);
+      if (!l) return pos;
+      let lo = 0;
+      let hi = l.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (l[mid] < pos) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    /** Next series (in `dir`) with reachable items, starting after `from`. */
+    const nextSeries = (from: number, dir: 1 | -1) => {
+      for (let k = 1; k <= vis.length; k++) {
+        const i = (((from + dir * k) % vis.length) + vis.length) % vis.length;
+        if (count(i) > 0) return i;
+      }
+      return -1;
+    };
+    let si = prev ? Math.min(prev.series, vis.length - 1) : count(0) > 0 ? 0 : nextSeries(0, 1);
+    if (si < 0) return;
+    let rank = prev ? rankOf(si, prev.point) : -1;
+    // The focused item may no longer be reachable (hidden or filtered since): `rank` is then the
+    // next reachable item, so stepping right lands on it rather than skipping it.
+    const nav = prev ? this.navList(vis[si]) : null;
+    const lost = !!prev && !!nav && nav[rank] !== prev.point;
+    const page = () => Math.max(1, Math.round(count(si) / 10));
+    switch (key) {
       case 'ArrowRight':
-        f = { series: f.series, point: Math.min(len(f.series) - 1, f.point + 1) };
+        rank = Math.min(count(si) - 1, lost ? rank : rank + 1);
         break;
       case 'ArrowLeft':
-        f = { series: f.series, point: Math.max(0, f.point - 1) };
+        rank = Math.max(0, rank - 1);
         break;
       case 'ArrowDown':
-        f = { series: (f.series + 1) % vis.length, point: Math.max(0, Math.min(len((f.series + 1) % vis.length) - 1, f.point)) };
+      case 'ArrowUp': {
+        // Grids (heatmaps) move to the item above / below; everything else to the next series.
+        const moved = prev && this.defs.get(vis[si].type)?.spatialNavigation ? this.spatialStep(vis[si], prev.point, key === 'ArrowDown' ? 1 : -1) : null;
+        if (moved !== null) {
+          rank = rankOf(si, moved);
+          break;
+        }
+        const next = nextSeries(si, key === 'ArrowDown' ? 1 : -1);
+        if (next < 0) return;
+        si = next;
+        rank = Math.max(0, Math.min(count(si) - 1, rank));
         break;
-      case 'ArrowUp':
-        f = { series: (f.series - 1 + vis.length) % vis.length, point: Math.max(0, Math.min(len((f.series - 1 + vis.length) % vis.length) - 1, f.point)) };
-        break;
+      }
       case 'Home':
-        f = e.ctrlKey || e.metaKey ? { series: 0, point: 0 } : { series: f.series, point: 0 };
+        if (e.ctrlKey || e.metaKey) si = count(0) > 0 ? 0 : nextSeries(0, 1);
+        if (si < 0) return;
+        rank = 0;
         break;
       case 'End':
-        f = e.ctrlKey || e.metaKey ? { series: vis.length - 1, point: len(vis.length - 1) - 1 } : { series: f.series, point: len(f.series) - 1 };
+        if (e.ctrlKey || e.metaKey) si = count(vis.length - 1) > 0 ? vis.length - 1 : nextSeries(vis.length - 1, -1);
+        if (si < 0) return;
+        rank = count(si) - 1;
         break;
       case 'PageDown':
-        f = { series: f.series, point: Math.min(len(f.series) - 1, f.point + Math.max(1, Math.round(len(f.series) / 10))) };
+        rank = Math.min(count(si) - 1, rank + page() - (lost ? 1 : 0));
         break;
       case 'PageUp':
-        f = { series: f.series, point: Math.max(0, f.point - Math.max(1, Math.round(len(f.series) / 10))) };
+        rank = Math.max(0, rank - page());
         break;
       case 'Escape':
+        // Nothing focused: let Escape reach the page (e.g. to close a dialog the chart sits in).
+        if (!prev) return;
         this.focusIndex = null;
         this.setHighlight(null);
         this.tooltip.hide();
+        this.announce('Left item navigation.');
         return;
       case 'Enter':
       case ' ': {
-        if (!this.focusIndex) return;
-        const s = vis[f.series];
-        const pt = pointAt(s, f.point);
+        if (!prev) return;
+        const s = vis[si];
+        const pt = pointAt(s, prev.point);
         if (pt) this.options.onItemClick?.({ seriesId: s.id, dataIndex: pt.index, datum: pt.datum, value: pt.y, markIndex: s.markIndex }, e as unknown as PointerEvent);
         e.preventDefault();
         return;
@@ -1601,9 +2266,13 @@ export class Chart implements Renderable {
         return;
     }
     e.preventDefault();
-    if (f.point < 0) f.point = 0;
+    if (si < 0) return;
+    const n = count(si);
+    if (n <= 0) return;
+    rank = Math.max(0, Math.min(n - 1, rank));
+    const f = { series: si, point: posAt(si, rank) };
     this.focusIndex = f;
-    const s = vis[f.series];
+    const s = vis[si];
     const pt = pointAt(s, f.point);
     if (!pt) return;
     this.setHighlight({ seriesIndex: s.index, dataIndex: pt.index, source: 'keyboard' });
@@ -1618,7 +2287,42 @@ export class Chart implements Renderable {
         this.tooltip.hide();
         this.emit('tooltip', null);
       }
-      this.liveRegion.textContent = `${s.label}, ${tip.axisLabel ? `${tip.axisLabel}, ` : ''}${tip.items[0]?.label ? `${tip.items[0].label}, ` : ''}${tip.items[0]?.formattedValue ?? ''}. ${f.point + 1} of ${pointCount(s)}.`;
+    } else {
+      this.tooltip.hide();
+      this.emit('tooltip', null);
     }
+    const seriesNote = vis.length > 1 && (!prev || prev.series !== si) ? ` Series ${si + 1} of ${vis.length}.` : '';
+    this.announce(`${this.describeItem(s, pt)}. ${rank + 1} of ${n}.${seriesNote}`);
   }
+}
+
+/** Key glyphs as words, for announcements. */
+const spokenKeys = (k: string) =>
+  k
+    .replace('← / →', 'Left and right arrows')
+    .replace('↑ / ↓', 'Up and down arrows')
+    .replace('Esc', 'Escape')
+    .replace('?', 'Question mark')
+    .replace(' / ', ' or ');
+
+/** A view of `g` whose drawing is multiplied by `alpha` (also when the drawer sets its own globalAlpha). */
+function fadedContext(g: CanvasRenderingContext2D, alpha: number): CanvasRenderingContext2D {
+  g.globalAlpha = alpha;
+  const bound = new Map<PropertyKey, unknown>();
+  return new Proxy(g, {
+    get(t, p) {
+      if (p === 'globalAlpha') return t.globalAlpha / alpha;
+      const v = Reflect.get(t, p, t);
+      if (typeof v !== 'function') return v;
+      // Bind each method once per frame, not on every call.
+      let f = bound.get(p);
+      if (!f) bound.set(p, (f = (v as (...a: unknown[]) => unknown).bind(t)));
+      return f;
+    },
+    set(t, p, v) {
+      if (p === 'globalAlpha') t.globalAlpha = (v as number) * alpha;
+      else Reflect.set(t, p, v, t);
+      return true;
+    },
+  });
 }

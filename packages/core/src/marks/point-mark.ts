@@ -44,6 +44,12 @@ const attributes: AttributeSpec<PointAttrs> = {
   faded(v) {
     return { ...v, size: 0, color: [v.color[0], v.color[1], v.color[2], 0] };
   },
+  center: (v) => ({ x: v.x, y: v.y }),
+  fromRing(v, s, seriesIndex, slot) {
+    const color = s.color(seriesIndex, slot);
+    const start = s.point(v, seriesIndex, slot);
+    return { from: { ...v, ...start.from, color }, via: start.via && { ...v, ...start.via, color: lerpColor(color, v.color, 0.5) } };
+  },
 };
 
 const GLSL_VS = /* glsl */ `

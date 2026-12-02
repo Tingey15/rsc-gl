@@ -16,6 +16,26 @@ export { lineSeries, areaSeries } from './series/line';
 export { scatterSeries } from './series/scatter';
 export { pieSeries } from './series/pie';
 export { heatmapSeries, candlestickSeries, rangeBarSeries, waterfallSeries, boxplotSeries, boxStats } from './series/cartesian-extra';
+export {
+  histogramSeries,
+  histogramBins,
+  binValues,
+  binCount,
+  niceEdges,
+  computeEdges,
+  countBins,
+  kernelDensity,
+  formatHistogramValue,
+  type HistogramSeriesOptions,
+  type HistogramDatum,
+  type HistogramBins,
+  type HistogramGroupBins,
+  type HistogramBinMethod,
+  type HistogramNormalize,
+  type HistogramDensityCurveOptions,
+  type BinOptions,
+} from './series/histogram';
+export { histogram2dSeries, binValues2D, type Histogram2DSeriesOptions, type Histogram2DDatum, type Histogram2DBins } from './series/histogram2d';
 export { funnelSeries, treemapSeries, sankeySeries, vennSeries, bulletSeries } from './series/standalone';
 export { radarSeries, sunburstSeries, chordSeries, radialBarSeries } from './series/polar';
 export { mapSeries } from './series/map';
@@ -24,6 +44,9 @@ export { GeomRenderer, type GeomOutput, type GeomHit, type GeomLabel, type GeomL
 export { MeshMark, fan, strip, hitTriangles, type MeshItem } from './marks/mesh-mark';
 export * from './types-extra';
 export type { SeriesDefinition, SeriesRenderer, ResolvedSeries, SeriesPoint, LayoutContext, HitResult, LegendEntry, ResolvedAxis } from './series/types';
+export type { DescribeContext } from './series/types';
+export { injectStyles } from './components/styles';
+export { valueText, percentText, listText, seriesSummary, shareSummary, trendText, correlation, correlationText, genericItemText } from './a11y/describe';
 
 // Building blocks for custom series and other renderers (e.g. 3D).
 export { RectMark, type RectAttrs } from './marks/rect-mark';
@@ -87,3 +110,27 @@ export { cloneable } from './worker/protocol';
 export { buildScene, type Scene, type SceneInput } from './chart/scene';
 export { hydrateChart, withoutEntrance } from './svg/hydrate';
 export { minOf, maxOf, appendAll } from './data/extent';
+export {
+  exportSvg,
+  exportPng,
+  rasterizeSvg,
+  buildSvgDocument,
+  collectExportNodes,
+  fontToDataUrl,
+  downloadBlob,
+  printSvg,
+  pageBreaks,
+  maxRasterScale,
+  type ExportNode,
+  type ExportableChart,
+  type ExportSvgOptions,
+  type ExportSvgResult,
+  type PageBlock,
+  type ExportProgress,
+  type FontSource,
+  type EmbeddedFont,
+  type RasterizeOptions,
+  type RasterizeResult,
+  type ComposedItem,
+  type SvgDocumentSpec,
+} from './export/compose';

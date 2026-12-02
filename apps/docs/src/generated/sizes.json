@@ -1,0 +1,145 @@
+{
+  "measuredAt": "2026-12-02T00:13:51.824Z",
+  "method": "rolldown, ESM, minified; React and react-dom external; gzip via node:zlib (default level). Initial = entry plus statically imported chunks.",
+  "versions": {
+    "rolldown": "1.2.19",
+    "d3": "7.9.2",
+    "legacy": "1.53.1",
+    "vega": "6.4.0"
+  },
+  "entries": [
+    {
+      "id": "bar",
+      "group": "rsc-gl",
+      "label": "RSC-GL BarChart",
+      "description": "import { BarChart } from @rsc-gl/react",
+      "minKB": 256.3,
+      "gzipKB": 86.8,
+      "onDemandGzipKB": 10,
+      "includes": "Bar chart with both GPU backends, axes, tooltip, legend, keyboard and screen-reader support, animation, SVG export",
+      "excludes": "React (external)"
+    },
+    {
+      "id": "line",
+      "group": "rsc-gl",
+      "label": "RSC-GL LineChart",
+      "description": "import { LineChart } from @rsc-gl/react",
+      "minKB": 291,
+      "gzipKB": 96.2,
+      "onDemandGzipKB": 10,
+      "includes": "Line and area geometry, curves, sampling, plus everything the bar chart includes",
+      "excludes": "React (external)"
+    },
+    {
+      "id": "four",
+      "group": "rsc-gl",
+      "label": "RSC-GL four charts",
+      "description": "Bar, Line, Pie and Scatter charts",
+      "minKB": 319.2,
+      "gzipKB": 105.9,
+      "onDemandGzipKB": 10,
+      "includes": "Four chart types sharing one engine",
+      "excludes": "React (external)"
+    },
+    {
+      "id": "all",
+      "group": "rsc-gl",
+      "label": "RSC-GL everything",
+      "description": "import * from '@rsc-gl/react'",
+      "minKB": 535,
+      "gzipKB": 178.7,
+      "onDemandGzipKB": 0.4,
+      "includes": "Every 2D chart, plugin and component",
+      "excludes": "React (external); 3D package"
+    },
+    {
+      "id": "core-webgl2",
+      "group": "rsc-gl",
+      "label": "Core + WebGL2",
+      "description": "Framework-agnostic Chart + bar series, WebGL2 backend only",
+      "minKB": 221.6,
+      "gzipKB": 76.6,
+      "onDemandGzipKB": 0,
+      "includes": "Core engine, bar series, WebGL2 backend",
+      "excludes": "React bindings, WebGPU backend"
+    },
+    {
+      "id": "core-webgpu",
+      "group": "rsc-gl",
+      "label": "Core + WebGPU",
+      "description": "Framework-agnostic Chart + bar series, WebGPU backend only",
+      "minKB": 222.2,
+      "gzipKB": 76.8,
+      "onDemandGzipKB": 0,
+      "includes": "Core engine, bar series, WebGPU backend",
+      "excludes": "React bindings, WebGL2 backend"
+    },
+    {
+      "id": "bar3d",
+      "group": "rsc-gl",
+      "label": "RSC-GL 3D bars",
+      "description": "import { Bar3DChart } from @rsc-gl/3d/react",
+      "minKB": 205.7,
+      "gzipKB": 69.3,
+      "onDemandGzipKB": 15,
+      "includes": "3D engine, bars, camera, picking; other 3D types load on demand",
+      "excludes": "React (external)"
+    },
+    {
+      "id": "globe3d",
+      "group": "rsc-gl",
+      "label": "RSC-GL 3D globe",
+      "description": "import { Globe3DChart } from @rsc-gl/3d/react",
+      "minKB": 205.8,
+      "gzipKB": 69.4,
+      "onDemandGzipKB": 15,
+      "includes": "3D engine; the globe loads on demand",
+      "excludes": "React (external)"
+    },
+    {
+      "id": "d3-bar",
+      "group": "d3",
+      "label": "D3 (bar chart modules)",
+      "description": "d3-selection, d3-scale, d3-axis, d3-transition",
+      "minKB": 55.5,
+      "gzipKB": 19.3,
+      "onDemandGzipKB": 0,
+      "includes": "Selections, scales, axes and transitions: the building blocks of a hand-written bar chart",
+      "excludes": "The chart itself: drawing, tooltip, legend, hit-testing, accessibility and export are code you write"
+    },
+    {
+      "id": "d3-full",
+      "group": "d3",
+      "label": "D3 (whole library)",
+      "description": "import * as d3 from 'd3'",
+      "minKB": 274.8,
+      "gzipKB": 91.1,
+      "onDemandGzipKB": 0,
+      "includes": "Every D3 module",
+      "excludes": "The chart itself: drawing, tooltip, legend, hit-testing, accessibility and export are code you write"
+    },
+    {
+      "id": "legacy",
+      "group": "legacy",
+      "label": "Legacy library",
+      "description": "Chart, Bar, Axis and ChartTooltip from the legacy library",
+      "minKB": 1780.7,
+      "gzipKB": 577.1,
+      "onDemandGzipKB": 0,
+      "includes": "Every legacy chart type (its build is a prebuilt UMD bundle, so it cannot be tree-shaken), spec builder, themes, and its renderer (vega, vega-lite)",
+      "excludes": "React (external); its UI framework peer dependency (left external here, measured in the next entry)"
+    },
+    {
+      "id": "legacy-ui",
+      "group": "legacy",
+      "label": "Legacy library + UI framework",
+      "description": "The same import with its UI framework peer dependency bundled",
+      "minKB": 3116.5,
+      "gzipKB": 962.6,
+      "onDemandGzipKB": 0,
+      "cssGzipKB": 78.3,
+      "includes": "Everything in the previous entry plus the UI framework, whose whole entry point the legacy build requires (no tree-shaking)",
+      "excludes": "React (external); the UI framework stylesheets, measured separately as cssGzipKB. An app that already uses the UI framework pays this part once"
+    }
+  ]
+}

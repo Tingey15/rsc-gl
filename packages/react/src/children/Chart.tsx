@@ -21,6 +21,9 @@ import {
   scatterSeries,
   bulletSeries,
   vennSeries,
+  histogramSeries,
+  histogramBins,
+  histogram2dSeries,
   type AxisOptions,
   type TrendlineOptions,
   type ChartOptions,
@@ -61,6 +64,7 @@ import {
   type MetricRangeProps,
   type BulletProps,
   type VennProps,
+  type HistogramProps,
   type ChartTooltipProps,
   type DonutProps,
   type DonutSummaryProps,
@@ -101,6 +105,16 @@ export interface ChartProps {
   highlightedSeries?: string | number;
   highlightedItem?: HighlightedItem;
   loading?: boolean;
+  /** 'morph' (default): the loader turns into the chart; 'fade': replay the entrance; 'none': overlay only. */
+  loadingAnimation?: ChartOptions['loadingAnimation'];
+  /** What shows while loading: 'skeleton' (default), 'spinner', 'orbit' or 'wave'. */
+  loadingStyle?: ChartOptions['loadingStyle'];
+  /** Shows a "Data table" button that toggles the chart's data table (the T key does the same). */
+  dataTableButton?: boolean;
+  /** Lets the S key play the focused series as tones. */
+  sonification?: boolean;
+  /** Rewrites the sentence announced for a focused item. */
+  describeItem?: ChartOptions['describeItem'];
   emptyStateText?: string;
   animations?: boolean;
   tooltipAnchor?: 'cursor' | 'mark';
@@ -117,7 +131,7 @@ export interface ChartProps {
   __panel?: { valueRange?: [number, number]; dimRange?: [number, number]; hideLegend?: boolean };
 }
 
-const ALL: Record<string, SeriesDefinition<any>> = { bar: barSeries, line: lineSeries, area: areaSeries, scatter: scatterSeries, pie: pieSeries, bullet: bulletSeries, venn: vennSeries };
+const ALL: Record<string, SeriesDefinition<any>> = { bar: barSeries, line: lineSeries, area: areaSeries, scatter: scatterSeries, pie: pieSeries, bullet: bulletSeries, venn: vennSeries, histogram: histogramSeries, histogram2d: histogram2dSeries };
 
 type El = ReactElement<Record<string, unknown>>;
 
@@ -647,6 +661,61 @@ function compile(props: ChartProps): Compiled {
         legend = legend || { position: 'bottom', toggleable: true };
         break;
       }
+      case 'histogram': {
+        const p = el.props as HistogramProps;
+        if (p.yMetric) {
+          // Two fields: a 2D histogram (cells colored by count).
+          const inter = collectInteraction(el, 'histogram2d');
+          pushSeries(
+            {
+              type: 'histogram2d',
+              xField: p.metric ?? 'value',
+              yField: p.yMetric,
+              label: p.name,
+              bins: p.bins,
+              binsX: p.binsX,
+              binsY: p.binsY,
+              binMethod: p.binMethod,
+              nice: p.nice,
+              normalize: p.normalize,
+              colorScheme: p.colorScheme,
+              colorScale: p.colorScale,
+              cellGap: p.binGap,
+              numberFormat: p.numberFormat,
+              ...markCommon(inter),
+            } as SeriesOptions,
+            inter,
+          );
+          legend = legend || { position: 'right' };
+          break;
+        }
+        const inter = collectInteraction(el, 'histogram');
+        const groupBy = p.color && hasField(props.data, p.color) ? p.color : undefined;
+        pushSeries(
+          {
+            type: 'histogram',
+            metric: p.metric ?? 'value',
+            groupBy,
+            label: p.name,
+            color: groupBy ? undefined : firstColor,
+            colors: palette,
+            bins: p.bins,
+            binMethod: p.binMethod,
+            domain: p.domain,
+            nice: p.nice,
+            binGap: p.binGap,
+            normalize: p.normalize,
+            cumulative: p.cumulative,
+            layout: p.layout,
+            densityCurve: p.densityCurve,
+            opacity: p.opacity,
+            numberFormat: p.numberFormat,
+            ...markCommon(inter),
+          } as SeriesOptions,
+          inter,
+        );
+        break;
+      }
       case 'combo': {
         const p = el.props as { dimension?: string };
         for (const k of childrenOf(el)) handle(k, p.dimension ?? 'datetime');
@@ -796,6 +865,18 @@ function compile(props: ChartProps): Compiled {
       const numeric = series.some((s) => s.type === 'bar' && s.dimension && props.data.some((d) => typeof d[s.dimension!] === 'number'));
       // Numeric (epoch) categories default to time labels.
       if (!dimAxis.labelFormat && (timeCategories || (numeric && series.some((s) => s.dimension === 'datetime')))) dimAxis.labelFormat = 'time';
+    } else if (series.some((s) => s.type === 'histogram2d')) {
+      // 2D histograms: both axes are numeric and span the bin edges.
+      xAxis[0].scaleType = 'linear';
+      yAxis[0].scaleType = 'linear';
+    } else if (series.some((s) => s.type === 'histogram')) {
+      // Histograms: a linear axis spanning the bin edges of the first histogram.
+      const edges = histogramBins(series.find((s) => s.type === 'histogram') as never, { data: props.data }).edges;
+      dimAxis.scaleType = 'linear';
+      if (edges.length > 1) {
+        dimAxis.min ??= edges[0];
+        dimAxis.max ??= edges[edges.length - 1];
+      }
     } else if (lineScale) {
       dimAxis.scaleType = lineScale;
     } else if (series.some((s) => s.type === 'scatter')) {
@@ -903,6 +984,8 @@ function compile(props: ChartProps): Compiled {
     highlightedId: Array.isArray(hi) ? (hi[0] ?? null) : typeof hi === 'string' || typeof hi === 'number' ? hi : undefined,
     highlightScope: anyInteraction ? undefined : { highlight: 'item', fade: 'none' },
     loading: props.loading,
+    loadingAnimation: props.loadingAnimation,
+    loadingStyle: props.loadingStyle,
     noDataText: props.emptyStateText,
     grid: { horizontal: false, vertical: false },
     onLegendClick: legendProps?.onClick,
@@ -913,6 +996,9 @@ function compile(props: ChartProps): Compiled {
     directLabels,
     toolbar,
     marquee: props.marquee,
+    dataTableButton: props.dataTableButton,
+    sonification: props.sonification,
+    describeItem: props.describeItem,
   };
   // Grid comes from Axis `grid` props in this model.
   options.grid = {

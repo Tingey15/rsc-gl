@@ -1,8 +1,13 @@
 import { withBase } from '../base';
 import { useEffect, useState, type ReactNode } from 'react';
 import { RenderEngine } from '@rsc-gl/core';
-import { Callout, H2, H3, Page, PropsTable } from '../components/docs';
+import { Callout, Demo, H2, H3, Page, PropsTable } from '../components/docs';
 import { CodeBlock } from '../components/highlight';
+import SizeChart, { SIZES, SizeTable, sizeOf } from '../demos/why/SizeChart';
+import SizeChartSrc from '../demos/why/SizeChart.tsx?raw';
+import CodeCompare, { D3_LINES, GL_LINES } from '../demos/why/CodeCompare';
+import StressRace from '../demos/why/StressRace';
+import StressRaceSrc from '../demos/why/StressRace.tsx?raw';
 
 /* ---------------------------------------------------------------- live capability panel */
 
@@ -118,43 +123,173 @@ function Layers() {
   );
 }
 
-const SIZES: [string, string, string, string][] = [
-  ['import { BarChart }', '66.9 KB', '+7.5 KB', 'One chart type with both GPU backends'],
-  ['import { LineChart }', '76.7 KB', '+7.4 KB', 'Adds line / area geometry and curve math'],
-  ['Bar + Line + Pie + Scatter', '84.4 KB', '+7.4 KB', 'Four chart types share the engine'],
-  ["import * from '@rsc-gl/react'", '139.4 KB', '—', 'Every 2D chart, plugin and component'],
-  ['core Chart + bar, WebGL2 only', '56.9 KB', '—', 'Framework-agnostic core, single backend'],
-  ['import { Bar3DChart }', '53.8 KB', '+15.0 KB', 'Globe, map, network, … load on first use'],
+/* ---------------------------------------------------------------- download size and D3 comparison */
+
+const gz = (id: string) => {
+  const e = sizeOf(id);
+  return e ? `${e.gzipKB.toLocaleString('en-US', { maximumFractionDigits: 1 })} KB` : '?';
+};
+const measuredOn = new Date(SIZES.measuredAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+
+const D3_ROWS: { aspect: string; svg: ReactNode; canvas: ReactNode; gl: ReactNode }[] = [
+  {
+    aspect: 'Points drawn smoothly',
+    svg: 'About 5,000–10,000 elements before updates stutter',
+    canvas: 'About 100,000 per frame, depending on the device',
+    gl: 'Millions; cost follows screen size more than data size',
+  },
+  {
+    aspect: 'Hover and hit-testing',
+    svg: 'DOM events per element (slow with many nodes)',
+    canvas: 'Manual: a quadtree or Delaunay index you build and query',
+    gl: 'Built in (spatial index in 2D, GPU picking in 3D)',
+  },
+  {
+    aspect: 'Animating large data',
+    svg: 'One transition per element; a few thousand at most',
+    canvas: 'You interpolate and redraw every point on the CPU each frame',
+    gl: 'Transitions and highlight fades run on the GPU; new data or a new view still needs one CPU layout pass',
+  },
+  {
+    aspect: 'Accessibility',
+    svg: 'Manual ARIA on elements you create',
+    canvas: 'Nothing by default; you build a parallel DOM',
+    gl: 'Keyboard navigation, live region and generated description built in',
+  },
+  { aspect: 'Tooltips, legend, zoom', svg: 'Manual (d3-zoom helps with zoom)', canvas: 'Manual', gl: 'Built in, configurable, replaceable with React' },
+  { aspect: 'Export', svg: 'Serialize the DOM yourself; inline the styles', canvas: 'Raster only (toDataURL)', gl: 'PNG, vector SVG, CSV, print' },
+  {
+    aspect: 'Bundle (gzip)',
+    svg: `${gz('d3-bar')} for the modules a bar chart needs (${gz('d3-full')} for all of D3), plus your chart code`,
+    canvas: 'Same as SVG, plus your drawing code',
+    gl: `${gz('bar')} for a bar chart with the 2D features above; zoom and the toolbar load on demand (about ${sizeOf('bar')?.onDemandGzipKB ?? 10} KB more)`,
+  },
+  {
+    aspect: 'Code for one interactive bar chart',
+    svg: `About ${D3_LINES} lines (example below)`,
+    canvas: 'More than SVG: hit-testing and focus are manual',
+    gl: `About ${GL_LINES} lines`,
+  },
+  {
+    aspect: 'Learning curve',
+    svg: 'Steep: selections, data joins, scales, axes, transitions',
+    canvas: 'Steeper: the same plus the Canvas API and your own hit-testing',
+    gl: 'Component props; shaders only if you write custom marks',
+  },
 ];
 
-function SizeTable() {
-  const cell = { padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left' as const, fontSize: 13 };
+function D3Table() {
+  const cell = { padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left' as const, fontSize: 13, verticalAlign: 'top' as const };
+  const head = { ...cell, fontSize: 11, textTransform: 'uppercase' as const, letterSpacing: 0.5, color: 'var(--muted)' };
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+    <div tabIndex={0} role="region" aria-label="D3 and RSC-GL comparison table" style={{ overflowX: 'auto', margin: '12px 0' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 620 }}>
         <thead>
           <tr>
-            {['Import', 'Initial (gzip)', 'On demand', 'Notes'].map((h) => (
-              <th key={h} style={{ ...cell, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5, color: 'var(--muted)' }}>
-                {h}
-              </th>
-            ))}
+            <th style={head} />
+            <th style={head}>D3 + SVG</th>
+            <th style={head}>D3 + Canvas 2D</th>
+            <th style={head}>RSC-GL</th>
           </tr>
         </thead>
         <tbody>
-          {SIZES.map(([name, initial, lazy, note]) => (
-            <tr key={name}>
-              <td style={cell}>
-                <code>{name}</code>
-              </td>
-              <td style={{ ...cell, fontWeight: 700 }}>{initial}</td>
-              <td style={cell}>{lazy}</td>
-              <td style={{ ...cell, color: 'var(--muted)' }}>{note}</td>
+          {D3_ROWS.map((r) => (
+            <tr key={r.aspect}>
+              <th scope="row" style={{ ...cell, fontWeight: 700 }}>
+                {r.aspect}
+              </th>
+              <td style={cell}>{r.svg}</td>
+              <td style={cell}>{r.canvas}</td>
+              <td style={cell}>{r.gl}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** Features documented on this site that D3 cannot match, or only with bespoke code that does not scale. */
+const BEYOND_D3: { feature: string; href: string; d3: ReactNode; gl: ReactNode }[] = [
+  {
+    feature: 'Loading → chart morph',
+    href: '/features/loading',
+    d3: 'No built-in equivalent. Each chart type would need its own hand-written tweens from a loader drawing to its marks, and SVG pays a DOM attribute write per mark per frame while they travel.',
+    gl: 'The loader is a morph source every mark kind asks for its start and its path, so all chart types get it. Straight moves interpolate in the vertex shader; curved ones are computed per frame for up to 5,000 marks.',
+  },
+  {
+    feature: 'Chart-type morphing',
+    href: '/features/morph',
+    d3: 'Bars are <rect>, slices are <path>: morphing one into the other needs path conversion and shape interpolation for every pair of types.',
+    gl: 'Every type draws with the same instanced primitives, so one chart type turns into another in a single transition, with no conversion code per pair of types.',
+  },
+  {
+    feature: '2D → 3D',
+    href: '/features/2d-to-3d',
+    d3: 'D3 has no 3D renderer, and SVG and Canvas 2D have no depth buffer. You would hand off to a separate 3D library and fake the transition between them.',
+    gl: 'The 2D chart and its 3D view share one renderer and one camera, so the flat chart tilts into depth without a cut.',
+  },
+  {
+    feature: '3D charts',
+    href: '/3d/bars',
+    d3: 'Only hand-projected drawings: no lighting, no depth testing, and no orbiting camera at frame rate.',
+    gl: 'Lit, depth-tested bars, surfaces, globes and networks with an orbiting camera, hover and keyboard access.',
+  },
+  {
+    feature: 'Millions of points',
+    href: '/showcase',
+    d3: 'SVG typically slows down past about 10,000 elements; Canvas 2D redraws every point on the CPU for each frame of a hover, fade or pan.',
+    gl: 'One draw call per mark kind; highlight fades are a uniform, and hover uses a spatial index instead of DOM events.',
+  },
+  {
+    feature: 'GPU compute (decimation)',
+    href: '/features/gpu-compute',
+    d3: 'Reducing a million-point series to what the screen can show runs in JavaScript on the main thread, blocking input while it works.',
+    gl: 'Min-max decimation runs in a WebGPU compute shader, one invocation per pixel bucket, or in a worker, with a CPU fallback.',
+  },
+  {
+    feature: 'Rendering in a worker',
+    href: '/features/worker-rendering',
+    d3: 'D3 + SVG needs the DOM, which workers do not have. Canvas 2D in an OffscreenCanvas works, but still draws every mark on the CPU.',
+    gl: 'A whole chart, interaction included, renders off the main thread with OffscreenCanvas.',
+  },
+  {
+    feature: 'Animated updates at scale',
+    href: '/features/animation',
+    d3: 'One transition per element: thousands of timers and attribute writes per frame.',
+    gl: 'Start and end states are uploaded once; the vertex shader interpolates them, so a frame typically costs one uniform write.',
+  },
+  {
+    feature: 'Many charts on one page',
+    href: '/dashboard',
+    d3: 'A dashboard of SVG charts with thousands of marks each makes a very large DOM; every chart lays out and paints on its own.',
+    gl: 'All charts share one GPU device, and each canvas redraws only when something changes: data, hover, a resize or an animation.',
+  },
+];
+
+function BeyondD3Table() {
+  // Three columns on wide screens; on phones each row becomes a card (see .beyond in styles.css).
+  return (
+    <table className="beyond">
+      <thead>
+        <tr>
+          <th>Feature</th>
+          <th>Why D3 cannot match it</th>
+          <th>How WebGPU / WebGL2 does it</th>
+        </tr>
+      </thead>
+      <tbody>
+        {BEYOND_D3.map((r) => (
+          <tr key={r.feature}>
+            <th scope="row">
+              <a href={withBase(r.href)}>{r.feature}</a>
+            </th>
+            <td data-label="D3">{r.d3}</td>
+            <td data-label="WebGPU / WebGL2">{r.gl}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -180,7 +315,7 @@ export function WhyGpuPage() {
       <PropsTable
         rows={[
           { name: 'Marks per draw', type: 'GPU instancing', description: 'One draw call renders every bar / point / slice of a series; the CPU never touches individual marks while drawing.' },
-          { name: 'Animation', type: 'GPU interpolation', description: 'Each instance stores from / to state. A transition costs one uniform write per frame, not a re-layout of every mark.' },
+          { name: 'Animation', type: 'GPU interpolation', description: 'Each instance stores from / to state. A transition typically costs one uniform write per frame, not a re-layout of every mark.' },
           { name: 'Crispness', type: 'Signed distance fields', description: 'Rounded bars, symbols, slices and line joins are evaluated per pixel with analytic anti-aliasing at any DPR or zoom.' },
           { name: 'Large data', type: 'Sampling + compute', description: 'LTTB / min-max / M4 sampling, worker decimation, and WebGPU compute shaders that reduce millions of samples in milliseconds.' },
           { name: 'Many charts', type: 'One device', description: 'All charts share one GPU device and one frame loop, so dashboards with dozens of charts never hit browser context limits.' },
@@ -188,7 +323,8 @@ export function WhyGpuPage() {
       />
       <Callout>
         See it side by side on the <a href={withBase('/benchmark')}>benchmark page</a>: the same data rendered by the legacy SVG/Canvas library and by this engine, up to
-        one million points.
+        one million points. The <a href={withBase('/showcase')}>showcase</a> runs workloads that SVG and Canvas 2D struggle with: a 1M-row crossfilter, a
+        2M-point density map and 64 charts on one device.
       </Callout>
 
       <H2>Why WebGPU first</H2>
@@ -267,12 +403,10 @@ device.createPipeline({
           { name: 'Separate entry points', type: 'exports map', description: 'GPU backends (@rsc-gl/gpu/webgpu, /webgl2), 3D (@rsc-gl/3d) and its React bindings are opt-in imports. d3 is imported per module.' },
         ]}
       />
-      <H3>Measured bundle sizes</H3>
       <p>
-        Production builds of small apps (React externalized, minified, gzip). <i>Initial</i> is what the page downloads up front; <i>on demand</i> loads only if
-        the app uses zoom, annotations or a toolbar. Reproduce with <code>npm run size</code>.
+        Measured sizes for each of these entry points, next to D3 and the legacy library, are in <a href="#what-it-costs-to-download">What it costs to download</a>{' '}
+        below.
       </p>
-      <SizeTable />
       <CodeBlock
         code={`// Bundles bar rendering only (plus the shared engine).
 import { BarChart } from '@rsc-gl/react';
@@ -289,6 +423,115 @@ import { webgl2Backend } from '@rsc-gl/gpu/webgl2';
 import { Chart, barSeries, lineSeries } from '@rsc-gl/core';
 new Chart(el, options, { series: [barSeries, lineSeries], engine: { backends: [webgl2Backend] } });`}
       />
+
+      <H2>What it costs to download</H2>
+      <p>
+        Every entry below is bundled the same way: rolldown, ES modules, minified, React and react-dom left external, gzip at the default level. <i>Initial</i>{' '}
+        is what the page downloads up front; <i>on demand</i> loads only when the app uses a feature that needs it (zoom, annotations, the toolbar, most 3D
+        types). Measured on {measuredOn} with D3 {SIZES.versions.d3} and legacy library {SIZES.versions.legacy}. Reproduce with <code>npm run size</code>;{' '}
+        <code>npm run size:docs</code> regenerates the data this section reads.
+      </p>
+      <Demo title="Initial download, gzip (drawn with RSC-GL)" code={SizeChartSrc}>
+        <SizeChart />
+      </Demo>
+      <SizeTable />
+      <H3>Read these numbers with care</H3>
+      <ul>
+        <li>
+          <b>D3 alone draws nothing interactive.</b> The D3 rows are building blocks: scales, selections, axes and transitions. Tooltips, legend,
+          hit-testing, keyboard and screen-reader support, animation of large data and export are code you write and ship on top. The fair comparison is
+          D3 plus that code; the bar chart below needs about {D3_LINES} lines for a subset of it.
+        </li>
+        <li>
+          <b>The RSC-GL entries include both GPU backends</b> (WGSL and GLSL shaders) and the features listed in the table. Passing a single backend makes
+          the bundle smaller; the <i>Core + WebGL2</i> row shows the engine with one backend and no React bindings.
+        </li>
+        <li>
+          <b>3D costs about {sizeOf('bar3d')?.onDemandGzipKB ?? 15} KB more, on demand.</b> 3D bars and scatter load with the 3D entry; the globe, maps,
+          networks and other 3D types load the first time they render.
+        </li>
+        <li>
+          <b>The legacy library cannot be tree-shaken.</b> It ships as a prebuilt UMD bundle, so importing one chart brings every chart type, its spec
+          builder and its renderer (vega and vega-lite, the bulk of the size). Its UI framework peer dependency is measured in a separate row, with its
+          stylesheets listed apart; an app that already uses that framework pays for it once either way.
+        </li>
+        <li>
+          <b>React is excluded everywhere</b>, since all three options run inside a React app. Servers that use brotli instead of gzip send less for all of
+          them.
+        </li>
+      </ul>
+
+      <H2>WebGPU / WebGL2 vs D3</H2>
+      <p>
+        D3 is a toolkit, not a chart library: scales, shapes, layouts, data joins and transitions that you assemble into a chart yourself. It draws to SVG,
+        or to Canvas 2D if you write the drawing code. RSC-GL uses the same mathematics (it depends on <code>d3-scale</code> and <code>d3-shape</code>) but
+        ships finished charts and draws them with the GPU.
+      </p>
+      <D3Table />
+      <H3>What D3 cannot do</H3>
+      <p>
+        Some features on this site depend on the GPU itself: a depth buffer, shaders that interpolate every mark in parallel, compute shaders, or one
+        renderer shared by many marks and charts. D3 draws through SVG or Canvas 2D, which have none of these, so it cannot offer them, or only with
+        bespoke code that stops scaling well before the data does. Each feature links to its page.
+      </p>
+      <BeyondD3Table />
+      <H3>When D3 is the better choice</H3>
+      <ul>
+        <li>
+          <b>Bespoke, one-off visuals.</b> Explorable explanations, novel encodings and custom layouts that no chart library models are what D3 is built for.
+        </li>
+        <li>
+          <b>Small data with DOM styling.</b> A few hundred marks render fast in SVG, and every element can be styled with CSS, animated with the DOM and
+          inspected in developer tools.
+        </li>
+        <li>
+          <b>Print-only or hand-edited SVG.</b> When the output is a static document someone will open in a vector editor, building the SVG directly gives
+          full control over its structure. (RSC-GL can also produce SVG on the server, but its markup is generated, not authored.)
+        </li>
+        <li>
+          <b>No GPU available.</b> Where neither WebGPU nor WebGL2 is available, SVG still renders; RSC-GL needs server-side SVG for those contexts.
+        </li>
+      </ul>
+      <p>The two also combine: D3 scales and layouts can compute positions that you hand to RSC-GL series.</p>
+
+      <H3>The same chart, both ways</H3>
+      <p>
+        One interactive bar chart: axes, gridlines, hover highlight, a tooltip, keyboard focus and resizing. The D3 version is idiomatic SVG; it still has
+        no legend, no screen-reader description, no export and no reduced-motion handling, which the RSC-GL version includes. Line counts skip blank
+        lines.
+      </p>
+      <CodeCompare />
+
+      <H3>Stress race</H3>
+      <p>
+        The same eight clusters of points in both panels. The D3 panel maps every point through a D3 scale and draws it with Canvas 2D, as in the D3
+        canvas examples. There are two workloads:
+      </p>
+      <ul>
+        <li>
+          <b>Highlight sweep</b> (the default): one cluster after another is highlighted and the rest fade, as when a pointer moves along a legend. RSC-GL
+          animates the fade with a uniform on the GPU, so the points are not touched. Canvas 2D keeps no scene, so the D3 panel redraws every point on each
+          frame of the fade. (A hand-tuned canvas could cache each cluster in its own layer; that is extra code the D3 examples do not have.)
+        </li>
+        <li>
+          <b>Pan</b>: the x window slides back and forth. Here RSC-GL recomputes screen positions for every point on the CPU and uploads them for each new
+          window, so both panels do work proportional to the data. RSC-GL stays ahead at large sizes, but the gap is much smaller, and below a few tens of
+          thousands of points D3 can be faster. The GPU still draws the points; it does not do the layout.
+        </li>
+      </ul>
+      <p>
+        The panels take turns (3 seconds each) because they share one main thread: running them together would make each panel&apos;s clock count the
+        other&apos;s work too. Frame time is the interval between animation frames while a panel runs alone, so it includes JavaScript, drawing and waiting
+        for the GPU. It cannot go below the display&apos;s refresh interval (16.7 ms at 60 Hz). The race pauses when it scrolls off screen or the tab is
+        hidden.
+      </p>
+      <Demo title="Stress race: D3 + Canvas 2D vs RSC-GL" replayable={false} code={StressRaceSrc}>
+        <StressRace />
+      </Demo>
+      <Callout>
+        This is a quick, single-run comparison on your device. For controlled numbers (repeated rounds, counterbalanced order, confidence intervals and
+        significance tests) use the <a href={withBase('/benchmark')}>benchmark page</a>.
+      </Callout>
 
       <H2>Text, accessibility and output</H2>
       <ul>

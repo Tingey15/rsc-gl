@@ -7,6 +7,8 @@ import type { ScatterSeriesOptions, TooltipItem } from '../types';
 import { formatSeriesValue } from './format-value';
 import { normalizeGroups, toNumber, toResolvedSeries } from './normalize';
 import type { HitResult, LayoutContext, ResolvedSeries, SeriesDefinition, SeriesRenderer } from './types';
+import { correlation, correlationText, plural, summarizeEach, valueText } from '../a11y/describe';
+import { cachedIndex } from './lookup';
 
 type ScatterSeries = ResolvedSeries<ScatterSeriesOptions>;
 
@@ -256,10 +258,12 @@ class ScatterRenderer implements SeriesRenderer {
 
   itemAnchor(seriesId: string, dataIndex: number) {
     const si = this.series.findIndex((s) => s.id === seriesId);
-    for (let i = 0; i < this.owner.length; i++) {
-      if (this.owner[i] === si && this.pointIdx[i] === dataIndex) return { x: this.xs[i], y: this.ys[i] };
-    }
-    return null;
+    const at = cachedIndex(this.owner, () => {
+      const m = new Map<string, number>();
+      for (let i = this.owner.length - 1; i >= 0; i--) m.set(`${this.owner[i]}|${this.pointIdx[i]}`, i);
+      return m;
+    }).get(`${si}|${dataIndex}`);
+    return at === undefined ? null : { x: this.xs[at], y: this.ys[at] };
   }
 
   isAnimating(now: number): boolean {
@@ -328,5 +332,25 @@ export const scatterSeries: SeriesDefinition<ScatterSeriesOptions> = {
   formatValue(s, p, f) {
     return `(${f.number(Number(p.x))}, ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)})`;
   },
+  describeItem(s, p, f, ctx) {
+    const d = p.datum;
+    const name = typeof d?.label === 'string' ? d.label : typeof d?.name === 'string' ? d.name : undefined;
+    const size = p.size !== undefined ? `, size ${f.number(p.size)}` : '';
+    return `${s.label}${name ? `, ${name}` : ''}: x ${ctx ? ctx.formatX(s, p.x) : f.number(Number(p.x))}, y ${valueText(s, p.y, f, p.index)}${size}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const pos = s.options.positions;
+      const xs: number[] = [];
+      const ys: number[] = [];
+      if (pos) for (let i = 0; i + 1 < pos.length && xs.length < 200_000; i += 2) xs.push(pos[i]), ys.push(pos[i + 1]);
+      else for (const p of s.points) if (p.y !== null) xs.push(Number(p.x)), ys.push(p.y);
+      if (!xs.length) return `${s.label}: no points.`;
+      const n = pos ? pos.length >> 1 : xs.length;
+      const ext = (v: number[]) => v.reduce((a, b) => [Math.min(a[0], b), Math.max(a[1], b)], [Infinity, -Infinity]);
+      const [x0, x1] = ext(xs);
+      const [y0, y1] = ext(ys);
+      return `${s.label}: ${plural(n, 'point', f)}, x from ${f.number(x0)} to ${f.number(x1)}, y from ${valueText(s, y0, f)} to ${valueText(s, y1, f)}, ${correlationText(correlation(xs, ys), f)}.`;
+    }),
   createRenderer: (device) => new ScatterRenderer(device),
 };

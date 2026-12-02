@@ -43,7 +43,7 @@ function LegacyChart({ scenario, data, renderer, height, colorScheme, onReady }:
           <ChartTooltip>{(d) => `(${fmt(d.x)}, ${fmt(d.y)})`}</ChartTooltip>
         </Scatter>
       )}
-      {(kind === 'line' || kind === 'stream' || kind === 'many') && (
+      {(kind === 'line' || kind === 'stream' || kind === 'many' || kind === 'grid') && (
         <Line dimension="x" metric="y" scaleType="linear">
           <ChartTooltip>{(d) => `${d.x}: ${fmt(d.y)}`}</ChartTooltip>
         </Line>

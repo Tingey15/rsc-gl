@@ -3,9 +3,12 @@ import {
   RenderEngine,
   GlyphAtlas,
   createScale,
+  ease,
+  EASING_ID,
   getFormatter,
   getInterpolator,
   getTheme,
+  injectStyles,
   packColor,
   prefersReducedMotion,
   parseCss,
@@ -14,6 +17,7 @@ import {
   rgbaToCss,
   type ChartScale,
   type ChartTheme,
+  type EasingName,
   type MarkItem,
   type Renderable,
   type RenderEngineOptions,
@@ -53,6 +57,32 @@ export interface CameraOptions {
   autoRotate?: boolean;
   /** Degrees per second. */
   autoRotateSpeed?: number;
+  /** Vertical field of view in degrees. Default 38. A small fov (with the default distance) approaches an orthographic view. */
+  fov?: number;
+  /** Extrusion of the depth axis: 0 flattens the scene onto a plane, 1 is full depth. Default 1. */
+  depth?: number;
+  /** The world axis `depth` scales: 'z' for front-on views (default), 'y' for top-down views (maps, surfaces). */
+  depthAxis?: 'z' | 'y';
+  /**
+   * 0..1 blend towards a flat, 2D-matching look: unlit colors, no grid or labels,
+   * and the plot box stretched over `frame2d`. Default 0.
+   */
+  flat?: number;
+  /**
+   * Rectangle (CSS px, relative to the chart) the plot box covers when `flat` is 1, seen
+   * front-on ('z') or from above ('y'). See `flatPose` / `match2D`.
+   */
+  frame2d?: Rect2D;
+  /** Tween camera changes (angles, distance, fov, depth, flat) instead of jumping. Reduced motion jumps. */
+  transition?: boolean | { duration?: number; easing?: EasingName };
+}
+
+/** A screen rectangle in CSS pixels. */
+export interface Rect2D {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 interface BaseOptions3D {
@@ -71,9 +101,19 @@ interface BaseOptions3D {
   textMode?: 'sdf' | 'overlay';
   /** 'gpu' picks the front-most item with an id render pass; 'cpu' uses screen-space distance. */
   picking?: 'gpu' | 'cpu';
-  /** Called with item details on click. */
+  /** Called with item details on click (or Enter on the keyboard-focused item). */
   onItemClick?: (item: Item3D) => void;
   valueFormatter?: (v: number) => string;
+  /** Accessible name; generated from the chart type when omitted. */
+  description?: string;
+  /** Arrow keys move between items (Shift + arrows rotate the camera). Default true. */
+  keyboardNavigation?: boolean;
+  /** Rewrites the sentence announced for a keyboard-focused item. */
+  describeItem?: (item: Item3D, text: string) => string;
+  /** Shows a "Data table" button (the T key does the same). */
+  dataTableButton?: boolean;
+  /** Lets the S key play the focused series as tones. */
+  sonification?: boolean;
 }
 
 export interface Bar3DOptions extends BaseOptions3D {
@@ -89,6 +129,8 @@ export interface Bar3DOptions extends BaseOptions3D {
   sequentialScheme?: string;
   /** Footprint fraction of each cell (0..1). */
   barSize?: number;
+  /** Footprint fraction along z, when it should differ from `barSize` (e.g. a single row). Default `barSize`. */
+  barDepth?: number;
   /** Bar geometry. Default 'box'. */
   shape?: BarShape;
 }
@@ -142,6 +184,26 @@ const SIZE_X = 2;
 const SIZE_Z = 2;
 const SIZE_Y = 1.25;
 
+const DEFAULT_FOV = (38 * Math.PI) / 180;
+const DEFAULT_DIST = 3.7;
+/** User zoom limits as a frame (distance × tan(fov / 2)), so they hold at any fov. */
+const MIN_FRAME = 2.2 * Math.tan(DEFAULT_FOV / 2);
+const MAX_FRAME = 12 * Math.tan(DEFAULT_FOV / 2);
+/** Depth never collapses fully, so faces keep their front-to-back order in a flat pose. */
+const MIN_DEPTH = 1e-3;
+
+/** Animated camera state; `frame` is distance × tan(fov / 2), kept while the fov changes (a dolly zoom). */
+interface Pose {
+  az: number;
+  el: number;
+  fov: number;
+  frame: number;
+  depth: number;
+  flat: number;
+}
+
+const lerpN = (a: number, b: number, t: number) => a + (b - a) * t;
+
 const toPacked = (css: string, scheme: 'light' | 'dark', alpha = 1) => {
   const c = resolveColor(css, scheme);
   return packColor([c[0], c[1], c[2], c[3] * alpha]);
@@ -177,6 +239,44 @@ export class Chart3D implements Renderable {
   private dragging: { x: number; y: number; t: number } | null = null;
   private lastTick = 0;
   private viewProj: Mat4 = new Float32Array(16);
+  // Projection and the flat (2D-matching) blend; tweened together with the angles.
+  private fov = DEFAULT_FOV;
+  private depth = 1;
+  private flat = 0;
+  private depthAxis: 'z' | 'y' = 'z';
+  private frame2d: Rect2D | null = null;
+  /** True while `toCanvas` renders a frame for export. */
+  private exporting = false;
+  /**
+   * A camera transition. `axis` is the depth axis to switch to when it ends (a flat chart keeps
+   * squashing along its own axis while it opens). `userAngles` is set when the user orbits during
+   * it: the transition then leaves the angles to the user. `zoom` is a user zoom during it, kept as
+   * a ratio of the tweened frame (a fixed distance would be wrong once the fov changes). `e` is the
+   * eased progress of the last frame.
+   */
+  private camTween: {
+    from: Pose;
+    to: Pose;
+    start: number;
+    duration: number;
+    easing: number;
+    axis?: 'z' | 'y';
+    userAngles?: boolean;
+    zoom?: number;
+    e?: number;
+  } | null = null;
+  private laidOut = false;
+  private drawn = false;
+  /** The GPU device could not be created; `ready()` settles instead of waiting. */
+  private deviceFailed = false;
+  private readyWaiters: (() => void)[] = [];
+  /** Keyboard navigation groups, cached per layout. */
+  private groupCache: { lists: number[][]; group: Int32Array; pos: Int32Array } | null = null;
+  /** Last tooltip content and placement, so an unchanged tooltip touches no DOM. */
+  private tipHtml = '';
+  private tipW = 0;
+  private tipH = 0;
+  private tipTransform = '';
 
   private boxes: BoxMark | null = null;
   private sprites: SpriteMark | null = null;
@@ -202,14 +302,59 @@ export class Chart3D implements Renderable {
   private pickBusy = false;
   private lastPick: Item3D | null = null;
 
+  // Accessibility: live region, generated summary, data table, shortcut help, keyboard focus.
+  private readonly liveRegion: HTMLElement;
+  private readonly summaryEl: HTMLElement;
+  private readonly tableEl: HTMLElement;
+  private readonly helpEl: HTMLElement;
+  private readonly tableButton: HTMLButtonElement;
+  private tableVisible = false;
+  private focusItem: number | null = null;
+  /** Camera azimuth the view turns to so the focused item faces the viewer. */
+  private azTarget: number | null = null;
+  private a11yTimer: ReturnType<typeof setTimeout> | null = null;
+  private sound: { ctx: AudioContext; stop(): void } | null = null;
+  private static ids = 0;
+
   constructor(container: HTMLElement, options: Chart3DOptions, engine: RenderEngineOptions | RenderEngine) {
     this.options = options;
     this.theme = getTheme(options.colorScheme ?? 'light');
     this.engine = engine instanceof RenderEngine ? engine : RenderEngine.get(engine);
     this.root = document.createElement('div');
     Object.assign(this.root.style, { position: 'relative', width: '100%', height: '100%', touchAction: 'none', cursor: 'grab', outline: 'none' });
-    this.root.tabIndex = 0;
-    this.root.setAttribute('role', 'img');
+    this.root.tabIndex = options.keyboardNavigation === false ? -1 : 0;
+    this.root.className = 'rgl-root3d';
+    this.root.setAttribute('role', 'graphics-document');
+    this.root.setAttribute('aria-roledescription', '3D visualization');
+    injectStyles(container.ownerDocument);
+    const uid = `rgl3d-${++Chart3D.ids}`;
+    const el = (cls: string, id?: string) => {
+      const e = document.createElement('div');
+      e.className = cls;
+      if (id) e.id = `${uid}-${id}`;
+      return e;
+    };
+    this.liveRegion = el('rgl-sr');
+    this.liveRegion.setAttribute('aria-live', 'polite');
+    this.summaryEl = el('rgl-sr', 'summary');
+    this.tableEl = el('rgl-sr', 'table');
+    this.tableEl.setAttribute('role', 'region');
+    this.tableEl.setAttribute('aria-label', 'Chart data');
+    this.helpEl = el('rgl-panel', 'help');
+    this.helpEl.hidden = true;
+    this.helpEl.setAttribute('role', 'note');
+    this.tableButton = document.createElement('button');
+    this.tableButton.type = 'button';
+    this.tableButton.className = 'rgl-table-button';
+    this.tableButton.textContent = 'Data table';
+    this.tableButton.setAttribute('aria-controls', this.tableEl.id);
+    this.tableButton.setAttribute('aria-expanded', 'false');
+    this.tableButton.hidden = !options.dataTableButton;
+    this.tableButton.addEventListener('click', () => this.toggleDataTable());
+    this.tableButton.addEventListener('pointerdown', (e) => e.stopPropagation());
+    // Panels scroll and take clicks without rotating or zooming the scene.
+    for (const panel of [this.tableEl, this.helpEl]) for (const ev of ['pointerdown', 'wheel'] as const) panel.addEventListener(ev, (e) => e.stopPropagation());
+    this.root.setAttribute('aria-describedby', this.summaryEl.id);
     this.canvas = document.createElement('canvas');
     this.overlay = document.createElement('canvas');
     for (const c of [this.canvas, this.overlay]) Object.assign(c.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', display: 'block' });
@@ -229,43 +374,127 @@ export class Chart3D implements Renderable {
       zIndex: '5',
       whiteSpace: 'nowrap',
     });
-    this.root.append(this.canvas, this.overlay, this.tooltip);
+    this.root.append(this.canvas, this.overlay, this.tooltip, this.liveRegion, this.summaryEl, this.tableEl, this.helpEl, this.tableButton);
+    this.applyColors();
+    Chart3D.byElement.set(this.root, this);
     container.appendChild(this.root);
     this.applyCamera(true);
     this.bind();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.root);
     this.engine.add(this);
-    this.engine.getDevice().then((d) => {
-      if (this.destroyed) return;
-      this.device = d;
-      this.surface = d.createSurface(this.canvas);
-      this.boxes = new BoxMark(d);
-      this.sprites = new SpriteMark(d);
-      this.surfaceMark = new SurfaceMark(d);
-      this.grid = new Lines3D(d);
-      this.wire = new Lines3D(d);
-      this.mesh = new MeshMark3D(d);
-      this.text = new TextMark3D(d, atlas());
-      this.resize();
-      this.layout();
-    });
+    this.engine
+      .getDevice()
+      .then((d) => {
+        if (this.destroyed) return;
+        this.device = d;
+        this.surface = d.createSurface(this.canvas);
+        this.boxes = new BoxMark(d);
+        this.sprites = new SpriteMark(d);
+        this.surfaceMark = new SurfaceMark(d);
+        this.grid = new Lines3D(d);
+        this.wire = new Lines3D(d);
+        this.mesh = new MeshMark3D(d);
+        this.text = new TextMark3D(d, atlas());
+        this.resize();
+        this.layout();
+      })
+      .catch((e) => {
+        // Nothing will ever draw: settle `ready()` rather than leave callers waiting.
+        console.error('[rsc-gl] 3D chart setup failed', e);
+        this.deviceFailed = true;
+        this.settleReady();
+      });
+  }
+
+  private settleReady(): void {
+    for (const resolve of this.readyWaiters.splice(0)) resolve();
   }
 
   get backend(): string | null {
     return this.device?.type ?? null;
   }
 
+  private static readonly byElement = new WeakMap<Element, Chart3D>();
+
+  /** Returns the 3D chart rendered into `el` (its host, its root or any element inside it). */
+  static fromElement(el: Element | null): Chart3D | undefined {
+    for (let e = el; e; e = e.parentElement) {
+      const c = Chart3D.byElement.get(e) ?? (e.firstElementChild ? Chart3D.byElement.get(e.firstElementChild) : undefined);
+      if (c) return c;
+    }
+    return undefined;
+  }
+
+  /**
+   * Raster export: re-renders the GPU surface at `pixelRatio` (default: the
+   * screen's, capped by the device's texture size) and composites the labels.
+   * `background: false` keeps it transparent.
+   */
+  async toCanvas(options: { pixelRatio?: number; background?: boolean } = {}): Promise<HTMLCanvasElement> {
+    if (this.destroyed) throw new Error('Chart is destroyed');
+    if (!this.surface || !this.device || this.width <= 0) throw new Error('Chart is not rendered yet');
+    const screenDpr = this.dpr;
+    const want = options.pixelRatio && options.pixelRatio > 0 ? options.pixelRatio : screenDpr;
+    const dpr = Math.max(0.25, Math.min(want, this.device.limits.maxTextureSize / Math.max(1, this.width, this.height)));
+    const out = document.createElement('canvas');
+    out.width = Math.round(this.width * dpr);
+    out.height = Math.round(this.height * dpr);
+    const g = out.getContext('2d')!;
+    if (options.background !== false) {
+      g.fillStyle = this.theme.scheme === 'dark' ? '#1c1c21' : '#f7f7fa';
+      g.fillRect(0, 0, out.width, out.height);
+    }
+    const lastTick = this.lastTick;
+    this.dpr = dpr;
+    this.exporting = true;
+    try {
+      // Same timestamp as the last frame; `exporting` also freezes camera motion and highlight fades.
+      this.renderFrame(lastTick || performance.now());
+      g.drawImage(this.canvas, 0, 0, out.width, out.height);
+      g.drawImage(this.overlay, 0, 0, out.width, out.height);
+    } finally {
+      this.exporting = false;
+      this.lastTick = lastTick;
+      this.dpr = screenDpr;
+      this.engine.invalidate(this);
+    }
+    return out;
+  }
+
+  /** PNG (or JPEG / WebP) of the chart; see `toCanvas` for the options. */
+  async toBlob(type: 'image/png' | 'image/jpeg' | 'image/webp' = 'image/png', quality = 0.92, options: { pixelRatio?: number; background?: boolean } = {}): Promise<Blob> {
+    const canvas = await this.toCanvas(options);
+    return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('export failed'))), type, quality));
+  }
+
+  /**
+   * Takes the latest callbacks (`onItemClick`, `describeItem`…) without a relayout. Hosts that skip
+   * `setOptions` when only functions changed call this so handlers never go stale.
+   */
+  syncCallbacks(options: Chart3DOptions): void {
+    const target = this.options as unknown as Record<string, unknown>;
+    const next = options as unknown as Record<string, unknown>;
+    // Removed callbacks are copied too (as undefined), so an old handler stops firing.
+    for (const k of new Set([...Object.keys(target), ...Object.keys(next)])) if (typeof target[k] === 'function' || typeof next[k] === 'function') target[k] = next[k];
+  }
+
   setOptions(options: Chart3DOptions): void {
     const prevCam = this.options.camera;
     this.options = options;
     this.theme = getTheme(options.colorScheme ?? 'light');
+    this.applyColors();
+    this.root.tabIndex = options.keyboardNavigation === false ? -1 : 0;
+    this.tableButton.hidden = !options.dataTableButton;
     if (JSON.stringify(prevCam) !== JSON.stringify(options.camera)) this.applyCamera(false);
     this.layout();
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.settleReady();
+    if (this.a11yTimer) clearTimeout(this.a11yTimer);
+    this.sound?.stop();
     this.engine.remove(this);
     this.ro.disconnect();
     this.boxes?.destroy();
@@ -296,10 +525,134 @@ export class Chart3D implements Renderable {
 
   private applyCamera(initial: boolean): void {
     const c = this.options.camera ?? {};
-    if (initial || c.azimuth !== undefined) this.az = ((c.azimuth ?? 35) * Math.PI) / 180;
-    if (initial || c.elevation !== undefined) this.el = ((c.elevation ?? 24) * Math.PI) / 180;
-    if (initial || c.distance !== undefined) this.dist = c.distance ?? 3.7;
+    const rad = (deg: number) => (deg * Math.PI) / 180;
+    const cur = this.pose();
+    const fov = c.fov !== undefined ? rad(Math.max(0.5, Math.min(120, c.fov))) : DEFAULT_FOV;
+    // Angles and distance left out keep where the user orbited / zoomed to; the rest fall back to their defaults.
+    const to: Pose = {
+      az: initial || c.azimuth !== undefined ? rad(c.azimuth ?? 35) : this.az,
+      el: initial || c.elevation !== undefined ? rad(c.elevation ?? 24) : this.el,
+      fov,
+      frame: c.distance !== undefined ? c.distance * Math.tan(fov / 2) : initial ? DEFAULT_DIST * Math.tan(DEFAULT_FOV / 2) : cur.frame,
+      depth: Math.max(0, Math.min(1, c.depth ?? 1)),
+      flat: Math.max(0, Math.min(1, c.flat ?? 0)),
+    };
+    const axis = c.depthAxis ?? 'z';
+    // The flat frame stays while a flat chart opens; it is dropped once neither end is flat.
+    if (c.frame2d) this.frame2d = c.frame2d;
+    else if (to.flat === 0 && cur.flat === 0) this.frame2d = null;
+    const tr = c.transition;
+    const duration = initial || !tr || prefersReducedMotion() ? 0 : ((typeof tr === 'object' ? tr.duration : undefined) ?? 1000);
+    if (duration > 0) {
+      // The shortest way round to the target azimuth.
+      const from = { ...cur, az: to.az + Math.atan2(Math.sin(cur.az - to.az), Math.cos(cur.az - to.az)) };
+      // A chart that is still flat opens along the axis it is flat on; the new axis applies once it is whole.
+      const defer = cur.depth < 0.999 && axis !== this.depthAxis;
+      if (!defer) this.depthAxis = axis;
+      this.camTween = {
+        from,
+        to,
+        start: performance.now(),
+        duration,
+        easing: EASING_ID[(typeof tr === 'object' ? tr.easing : undefined) ?? 'cubicInOut'],
+        axis: defer ? axis : undefined,
+      };
+      this.vAz = 0;
+      this.vEl = 0;
+    } else {
+      this.depthAxis = axis;
+      this.camTween = null;
+      this.setPose(to);
+    }
     this.engine.invalidate(this);
+  }
+
+  private pose(): Pose {
+    return { az: this.az, el: this.el, fov: this.fov, frame: this.dist * Math.tan(this.fov / 2), depth: this.depth, flat: this.flat };
+  }
+
+  private setPose(p: Pose): void {
+    this.az = p.az;
+    this.el = p.el;
+    this.fov = p.fov;
+    this.dist = p.frame / Math.tan(p.fov / 2);
+    this.depth = p.depth;
+    this.flat = p.flat;
+  }
+
+  /**
+   * Resolves once the chart has drawn its data (after the GPU device and any lazily loaded layout
+   * are ready), or when it cannot draw (destroyed, no GPU device, zero-size container), so callers
+   * never wait forever.
+   */
+  ready(): Promise<void> {
+    const settled = this.drawn || this.destroyed || this.deviceFailed || (this.laidOut && this.width <= 0);
+    return settled ? Promise.resolve() : new Promise((resolve) => this.readyWaiters.push(resolve));
+  }
+
+  /** True while a camera transition (`camera.transition`) is running. */
+  get cameraAnimating(): boolean {
+    return !!this.camTween;
+  }
+
+  /** Elevation after a user step: kept in range, but a pose outside it (a flat top or front view) does not snap. */
+  private stepElevation(d: number): number {
+    return Math.max(Math.min(0.05, this.el), Math.min(Math.max(1.45, this.el), this.el + d));
+  }
+
+  /** Zoom limits for the current fov (a narrow fov sits further away). */
+  private zoomTo(dist: number): void {
+    const t = Math.tan(this.fov / 2);
+    this.dist = Math.max(MIN_FRAME, Math.min(MAX_FRAME, dist * t)) / t;
+    const tw = this.camTween;
+    if (tw) tw.zoom = (this.dist * t) / lerpN(tw.from.frame, tw.to.frame, tw.e ?? 0);
+  }
+
+  /** The user takes over orbiting from a running camera transition. */
+  private takeAngles(): void {
+    if (this.camTween) this.camTween.userAngles = true;
+  }
+
+  /** View-projection for the given angles at the current fov, distance and depth. */
+  private cameraMatrix(az: number, el: number): Mat4 {
+    const target: Vec3 = [0, SIZE_Y * 0.38, 0];
+    const d = this.dist;
+    const eye: Vec3 = [target[0] + d * Math.cos(el) * Math.sin(az), target[1] + d * Math.sin(el), target[2] + d * Math.cos(el) * Math.cos(az)];
+    // Up follows the orbit, so a straight-down view (elevation 90°) stays well defined.
+    const up: Vec3 = [-Math.sin(el) * Math.sin(az), Math.cos(el), -Math.sin(el) * Math.cos(az)];
+    // Near / far hug the scene, so far-away near-orthographic cameras keep their depth precision.
+    const proj = perspective(this.fov, this.width / Math.max(1, this.height), Math.max(0.05, d - 6), Math.max(50, d + 10));
+    const s = Math.max(MIN_DEPTH, this.depth);
+    const scale = new Float32Array([1, 0, 0, 0, 0, this.depthAxis === 'y' ? s : 1, 0, 0, 0, 0, this.depthAxis === 'z' ? s : 1, 0, 0, 0, 0, 1]);
+    return multiply(proj, multiply(lookAt(eye, target, up), scale));
+  }
+
+  /**
+   * Screen-space affine (applied after projection) that stretches the plot box over `frame2d`
+   * in the canonical flat view, blended in by `flat`. Exact for a flat scene seen front-on / from above.
+   */
+  private fitMatrix(): Mat4 | null {
+    const r = this.frame2d;
+    if (!r || this.flat <= 0 || this.width <= 0 || this.height <= 0) return null;
+    const top = this.depthAxis === 'y';
+    const canon = this.cameraMatrix(0, top ? Math.PI / 2 : 0);
+    const X = SIZE_X / 2;
+    const a = project(canon, top ? [-X, 0, -SIZE_Z / 2] : [-X, 0, 0], this.width, this.height);
+    const b = project(canon, top ? [X, 0, SIZE_Z / 2] : [X, SIZE_Y, 0], this.width, this.height);
+    if (!a || !b || Math.abs(b.x - a.x) < 1e-6 || Math.abs(b.y - a.y) < 1e-6) return null;
+    const ay = top ? r.y : r.y + r.height;
+    const by = top ? r.y + r.height : r.y;
+    const sx = r.width / (b.x - a.x);
+    const ox = r.x - sx * a.x;
+    const sy = (by - ay) / (b.y - a.y);
+    const oy = ay - sy * a.y;
+    // Pixel affine → clip space: x' = SX·x + OX·w, y' = SY·y + OY·w.
+    const f = this.flat;
+    const SX = lerpN(1, sx, f);
+    const SY = lerpN(1, sy, f);
+    const OX = lerpN(0, sx - 1 + (2 * ox) / this.width, f);
+    const OY = lerpN(0, 1 - sy - (2 * oy) / this.height, f);
+    return new Float32Array([SX, 0, 0, 0, 0, SY, 0, 0, 0, 0, 1, 0, OX, OY, 0, 1]);
   }
 
   private resize(): void {
@@ -326,6 +679,7 @@ export class Chart3D implements Renderable {
     const scheme = this.theme.scheme;
     const palette = resolvePalette(o.colors, scheme);
     this.items = [];
+    this.groupCache = null;
     const fmt = getFormatter(o.locale);
     const fv = (v: number) => (o.valueFormatter ? o.valueFormatter(v) : fmt.number(v));
     this.frameMode = 'box';
@@ -358,7 +712,7 @@ export class Chart3D implements Renderable {
           const z = this.zScale!.map(zc) + bd / 2;
           const y0 = this.yScale!.map(Math.min(0, v));
           const h = Math.abs(this.yScale!.map(v) - this.yScale!.map(0));
-          const value: BoxAttrs = { x, z, y0, height: h, width: bw * frac, depth: bd * frac, color: c };
+          const value: BoxAttrs = { x, z, y0, height: h, width: bw * frac, depth: bd * (o.barDepth ?? frac), color: c };
           items.push({ key: `${zc}|${xc}`, seriesIndex: zi, dataIndex: xi, value, enter: { ...value, height: 0 } });
           this.items.push({
             key: `${zc}|${xc}`,
@@ -496,6 +850,9 @@ export class Chart3D implements Renderable {
       this.mesh!.update([], tr, now);
     } else {
       if (!extraModule) {
+        // `ready()` waits for the new scene, not the one still on screen.
+        this.laidOut = false;
+        this.drawn = false;
         extraLoading ??= import('./layouts3d').then((m) => (extraModule = m));
         extraLoading.then(() => !this.destroyed && this.layout());
         return;
@@ -516,7 +873,10 @@ export class Chart3D implements Renderable {
     }
     this.lastGridSide = '';
     this.first = false;
-    this.root.setAttribute('aria-label', `3D ${o.type} chart`);
+    this.laidOut = true;
+    this.root.setAttribute('aria-label', o.description ?? `3D ${TYPE_NAMES_3D[o.type] ?? o.type} chart`);
+    if (this.focusItem !== null && this.focusItem >= this.items.length) this.focusItem = null;
+    this.scheduleA11y();
     this.engine.invalidate(this);
   }
 
@@ -601,32 +961,71 @@ export class Chart3D implements Renderable {
   /* ------------------------------------------------------------ rendering */
 
   renderFrame(now: number): boolean {
-    if (!this.surface || this.width <= 0) return false;
+    if (!this.surface || this.width <= 0) {
+      // A zero-size chart has nothing to draw; don't leave `ready()` waiting on it.
+      if (this.laidOut && this.surface) this.settleReady();
+      return false;
+    }
     const dt = this.lastTick ? Math.min(0.05, (now - this.lastTick) / 1000) : 0;
     this.lastTick = now;
     const cam = this.options.camera ?? {};
     let moving = false;
-    if (!this.dragging) {
+    // An export redraws the current state: no camera steps, tween or highlight fade.
+    const live = !this.exporting;
+    if (live && !this.dragging) {
       if (Math.abs(this.vAz) > 1e-4 || Math.abs(this.vEl) > 1e-4) {
         this.az += this.vAz;
-        this.el = Math.max(0.05, Math.min(1.45, this.el + this.vEl));
+        this.el = this.stepElevation(this.vEl);
         this.vAz *= 0.9;
         this.vEl *= 0.9;
         moving = true;
       }
-      if (cam.autoRotate) {
+      if (cam.autoRotate && this.focusItem === null) {
         this.az += (((cam.autoRotateSpeed ?? 12) * Math.PI) / 180) * dt;
         moving = true;
       }
+      if (this.azTarget !== null) {
+        const d = this.azTarget - this.az;
+        this.az += Math.abs(d) < 0.002 ? d : d * Math.min(1, dt * 7 || 0.2);
+        if (Math.abs(d) < 0.002) this.azTarget = null;
+        moving = true;
+      }
     }
-    const target: Vec3 = [0, SIZE_Y * 0.38, 0];
-    const eye: Vec3 = [target[0] + this.dist * Math.cos(this.el) * Math.sin(this.az), target[1] + this.dist * Math.sin(this.el), target[2] + this.dist * Math.cos(this.el) * Math.cos(this.az)];
-    const proj = perspective((38 * Math.PI) / 180, this.width / Math.max(1, this.height), 0.05, 50);
-    this.viewProj = multiply(proj, lookAt(eye, target, [0, 1, 0]));
+    const tw = this.camTween;
+    if (tw && live) {
+      const t = Math.max(0, Math.min(1, (now - tw.start) / tw.duration));
+      const e = ease(t, tw.easing);
+      tw.e = e;
+      const f = tw.from;
+      const g = tw.to;
+      const fov = lerpN(f.fov, g.fov, e);
+      // Keep what the user has taken over (orbit angles, zoom relative to the tweened frame) while the rest finishes.
+      let frame = lerpN(f.frame, g.frame, e);
+      if (tw.zoom !== undefined) frame = Math.max(MIN_FRAME, Math.min(MAX_FRAME, frame * tw.zoom));
+      this.setPose({
+        az: tw.userAngles ? this.az : lerpN(f.az, g.az, e),
+        el: tw.userAngles ? this.el : lerpN(f.el, g.el, e),
+        fov,
+        frame,
+        depth: lerpN(f.depth, g.depth, e),
+        flat: lerpN(f.flat, g.flat, e),
+      });
+      if (t >= 1) {
+        if (tw.axis) this.depthAxis = tw.axis;
+        this.camTween = null;
+      }
+      moving = true;
+    }
+    const vp = this.cameraMatrix(this.az, this.el);
+    const fit = this.fitMatrix();
+    this.viewProj = fit ? multiply(fit, vp) : vp;
     this.buildGrid();
+    // Grid and labels fade out towards the flat (2D-matching) look.
+    const chrome = (1 - this.flat) * (1 - this.flat);
+    if (this.grid) this.grid.opacity = chrome;
 
     // Highlight fade.
-    this.fade += (this.fadeTarget - this.fade) * Math.min(1, dt * 14 || 1);
+    if (live) this.fade += (this.fadeTarget - this.fade) * Math.min(1, dt * 14 || 1);
     const fading = Math.abs(this.fadeTarget - this.fade) > 0.01;
     const bg = this.theme.scheme === 'dark' ? [0.11, 0.11, 0.13, 1] : [0.97, 0.97, 0.98, 1];
     const frame: Frame3D = {
@@ -636,7 +1035,8 @@ export class Chart3D implements Renderable {
       dpr: this.dpr,
       highlight: this.hl ? [this.hl[0], this.hl[1], 1 - this.fade * 0.7, 1] : [-1, -1, 1, 0],
       viewProj: this.viewProj,
-      light: [0.45, 0.85, 0.35, 0.42],
+      // Fully ambient (unlit, flat colors) in the 2D-matching pose.
+      light: [0.45, 0.85, 0.35, 0.42 + 0.58 * this.flat],
       fadeColor: bg as [number, number, number, number],
     };
     const pw = Math.round(this.width * this.dpr);
@@ -644,16 +1044,29 @@ export class Chart3D implements Renderable {
     this.surface.resize(pw, ph);
     const pass = this.surface.beginFrame({ clearColor: [0, 0, 0, 0] });
     pass.setViewport({ x: 0, y: 0, width: pw, height: ph });
-    this.grid?.draw(pass, frame);
+    // Hidden grid lines would still write depth (and cut into a flattened scene).
+    if (chrome > 0.01) this.grid?.draw(pass, frame);
     this.surfaceMark?.draw(pass, frame);
     this.mesh?.draw(pass, frame);
     this.wire?.draw(pass, frame);
     this.boxes?.draw(pass, frame);
     this.sprites?.draw(pass, frame);
-    if ((this.options.textMode ?? 'sdf') === 'sdf') this.text?.draw(pass, frame);
+    if ((this.options.textMode ?? 'sdf') === 'sdf' && this.text && chrome > 0.01) {
+      const tc = this.text.color;
+      this.text.color = [tc[0], tc[1], tc[2], chrome];
+      this.text.draw(pass, frame);
+    }
     pass.end();
+    if (this.laidOut && !this.drawn) {
+      this.drawn = true;
+      this.settleReady();
+    }
     this.drawLabels();
-    this.runPick(frame);
+    // Exports show the chart only: no focus ring, and no pick pass at export resolution.
+    if (!this.exporting) {
+      this.drawFocus();
+      this.runPick(frame);
+    }
 
     return moving || fading || !!this.dragging || !!this.boxes?.isAnimating(now) || !!this.sprites?.isAnimating(now) || !!this.surfaceMark?.isAnimating(now) || !!this.mesh?.isAnimating(now);
   }
@@ -718,8 +1131,11 @@ export class Chart3D implements Renderable {
     }
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, pw, ph);
+    g.globalAlpha = 1;
     if ((o.textMode ?? 'sdf') === 'sdf') return;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    // Labels fade out towards the flat (2D-matching) look.
+    g.globalAlpha = (1 - this.flat) * (1 - this.flat);
     g.font = `11px ${this.theme.fontFamily}`;
     g.fillStyle = this.theme.mutedTextColor;
     g.textAlign = 'center';
@@ -741,6 +1157,7 @@ export class Chart3D implements Renderable {
     if (o.xAxis?.label) put([0, 0, sz * Z * 1.32], o.xAxis.label);
     if (o.zAxis?.label) put([sx * X * 1.36, 0, 0], o.zAxis.label);
     if (o.yAxis?.label) put([-sx * X, SIZE_Y * 1.1, sz * Z], o.yAxis.label);
+    g.globalAlpha = 1;
   }
 
   /* ------------------------------------------------------------ interaction */
@@ -770,22 +1187,34 @@ export class Chart3D implements Renderable {
     }
     const th = this.theme;
     Object.assign(t.style, { background: th.tooltipBackground, color: th.tooltipText, border: `1px solid ${th.tooltipBorder}`, opacity: '1' });
-    t.innerHTML = `<div style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:3px;background:${item.color}"></span>${escapeHtml(item.label)}</div>${item.rows
+    const html = `<div style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:3px;background:${item.color}"></span>${escapeHtml(item.label)}</div>${item.rows
       .map((r) => `<div style="display:flex;gap:14px;justify-content:space-between"><span style="opacity:.7">${escapeHtml(r.label)}</span><b>${escapeHtml(r.value)}</b></div>`)
       .join('')}`;
-    const w = t.offsetWidth;
-    const h = t.offsetHeight;
+    // The focused item's tooltip is placed every frame: rewriting and measuring it each time forces a layout.
+    if (html !== this.tipHtml || !this.tipW) {
+      t.innerHTML = html;
+      this.tipHtml = html;
+      this.tipW = t.offsetWidth;
+      this.tipH = t.offsetHeight;
+    }
+    const w = this.tipW;
+    const h = this.tipH;
     let x = item.anchor.x + 14;
     let y = item.anchor.y - h / 2;
     if (x + w > this.width) x = item.anchor.x - w - 14;
     y = Math.max(4, Math.min(this.height - h - 4, y));
-    t.style.transform = `translate(${x}px, ${y}px)`;
+    const transform = `translate(${x}px, ${y}px)`;
+    if (transform !== this.tipTransform) {
+      t.style.transform = transform;
+      this.tipTransform = transform;
+    }
   }
 
   private bind(): void {
     const el = this.root;
     el.addEventListener('pointerdown', (e) => {
       this.dragging = { x: e.clientX, y: e.clientY, t: performance.now() };
+      this.takeAngles();
       el.setPointerCapture(e.pointerId);
       el.style.cursor = 'grabbing';
       this.showTooltip(null);
@@ -801,7 +1230,7 @@ export class Chart3D implements Renderable {
         this.vAz = -dx * 0.008;
         this.vEl = dy * 0.006;
         this.az += this.vAz;
-        this.el = Math.max(0.05, Math.min(1.45, this.el + this.vEl));
+        this.el = this.stepElevation(this.vEl);
         this.engine.invalidate(this);
         return;
       }
@@ -838,23 +1267,421 @@ export class Chart3D implements Renderable {
       'wheel',
       (e) => {
         e.preventDefault();
-        this.dist = Math.max(2.2, Math.min(12, this.dist * Math.exp(e.deltaY * 0.001)));
+        this.zoomTo(this.dist * Math.exp(e.deltaY * 0.001));
         this.engine.invalidate(this);
       },
       { passive: false },
     );
-    el.addEventListener('keydown', (e) => {
-      const step = 0.08;
-      if (e.key === 'ArrowLeft') this.vAz = step;
-      else if (e.key === 'ArrowRight') this.vAz = -step;
-      else if (e.key === 'ArrowUp') this.vEl = step * 0.6;
-      else if (e.key === 'ArrowDown') this.vEl = -step * 0.6;
-      else if (e.key === '+' || e.key === '=') this.dist = Math.max(2.2, this.dist * 0.9);
-      else if (e.key === '-') this.dist = Math.min(12, this.dist * 1.1);
-      else return;
-      e.preventDefault();
+    el.addEventListener('keydown', (e) => this.handleKey(e));
+    el.addEventListener('blur', () => {
+      if (this.focusItem === null) return;
+      this.focusItem = null;
+      this.hl = null;
+      this.fadeTarget = 0;
+      this.showTooltip(null);
       this.engine.invalidate(this);
     });
+  }
+
+  /* ------------------------------------------------------------ accessibility */
+
+  private applyColors(): void {
+    const t = this.theme;
+    const st = this.root.style;
+    st.setProperty('--rgl-focus', t.focusRing);
+    st.setProperty('--rgl-tooltip-bg', t.tooltipBackground);
+    st.setProperty('--rgl-tooltip-text', t.tooltipText);
+    st.setProperty('--rgl-tooltip-border', t.tooltipBorder);
+    st.fontFamily = t.fontFamily;
+    st.color = t.textColor;
+    if (this.options.keyboardNavigation !== false) this.root.setAttribute('aria-keyshortcuts', `ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown = - Home End PageUp PageDown Enter Escape T ?${this.options.sonification ? ' S' : ''}`);
+    else this.root.removeAttribute('aria-keyshortcuts');
+  }
+
+  /**
+   * Series (by `seriesIndex`, in drawing order) and the item positions in each, with each item's
+   * group and position in it. Cached until the next layout (keys would otherwise scan every item).
+   */
+  private groups(): { lists: number[][]; group: Int32Array; pos: Int32Array } {
+    if (this.groupCache) return this.groupCache;
+    const by = new Map<number, number[]>();
+    this.items.forEach((it, i) => {
+      const k = it.info.seriesIndex;
+      if (!by.has(k)) by.set(k, []);
+      by.get(k)!.push(i);
+    });
+    const lists = [...by.values()];
+    const group = new Int32Array(this.items.length);
+    const pos = new Int32Array(this.items.length);
+    lists.forEach((l, g) =>
+      l.forEach((idx, r) => {
+        group[idx] = g;
+        pos[idx] = r;
+      }),
+    );
+    return (this.groupCache = { lists, group, pos });
+  }
+
+  /** The sentence announced for an item: "{label}: {row} {value}, ...". */
+  describeItem(item: Omit<Item3D, 'anchor'>): string {
+    const text = `${item.label}: ${item.rows.map((r) => `${r.label} ${r.value}`).join(', ')}`;
+    return this.options.describeItem ? this.options.describeItem({ ...item, anchor: { x: 0, y: 0 } }, text) : text;
+  }
+
+  /** Announces text through the live region. */
+  announce(text: string): void {
+    this.liveRegion.textContent = this.liveRegion.textContent === text ? `${text}\u00a0` : text;
+  }
+
+  /** The generated description (type, size, extremes). */
+  describe(): string {
+    const label = this.root.getAttribute('aria-label') ?? '';
+    const parts = [label.endsWith('.') ? label : `${label}.`];
+    try {
+      parts.push(summary3d(this.options, this.items.length, getFormatter(this.options.locale)));
+    } catch {
+      /* summaries are best effort */
+    }
+    if (this.options.keyboardNavigation !== false) parts.push('Use the arrow keys to explore items, Shift and the arrow keys to rotate, T for a data table and ? for all keyboard shortcuts.');
+    return parts.filter(Boolean).join(' ');
+  }
+
+  private scheduleA11y(): void {
+    if (this.a11yTimer) return;
+    this.a11yTimer = setTimeout(() => {
+      this.a11yTimer = null;
+      if (this.destroyed) return;
+      this.summaryEl.textContent = this.describe();
+      if (this.tableVisible || this.items.length <= 2000) this.buildTable();
+      else this.tableEl.textContent = 'Large data set: press T to build the data table.';
+    }, 250);
+  }
+
+  private buildTable(): void {
+    const cols: string[] = [];
+    for (const it of this.items) for (const r of it.info.rows) if (!cols.includes(r.label)) cols.push(r.label);
+    const table = document.createElement('table');
+    const max = 500;
+    table.createCaption().textContent = `${this.root.getAttribute('aria-label') ?? 'Chart'}: data${this.items.length > max ? ` (first ${max} of ${this.items.length} items)` : ''}`;
+    const head = table.createTHead().insertRow();
+    for (const c of ['Item', ...cols]) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = c;
+      head.append(th);
+    }
+    const body = table.createTBody();
+    for (const it of this.items.slice(0, max)) {
+      const tr = body.insertRow();
+      const th = document.createElement('th');
+      th.scope = 'row';
+      th.textContent = it.info.label;
+      tr.append(th);
+      for (const c of cols) tr.insertCell().textContent = it.info.rows.find((r) => r.label === c)?.value ?? '';
+    }
+    this.tableEl.replaceChildren(table);
+    const describedBy = this.items.length <= 30 ? `${this.summaryEl.id} ${this.tableEl.id}` : this.summaryEl.id;
+    this.root.setAttribute('aria-describedby', describedBy);
+  }
+
+  /** Whether the data table is shown on screen (it is always available to screen readers). */
+  get dataTableVisible(): boolean {
+    return this.tableVisible;
+  }
+
+  /** Shows or hides the data table over the chart (T key, or the "Data table" button). */
+  toggleDataTable(show = !this.tableVisible): void {
+    this.tableVisible = show;
+    if (show) {
+      this.buildTable();
+      this.helpEl.hidden = true;
+    }
+    this.tableEl.className = show ? 'rgl-panel rgl-table' : 'rgl-sr';
+    this.tableEl.tabIndex = show ? 0 : -1;
+    this.tableButton.setAttribute('aria-expanded', String(show));
+    this.tableButton.textContent = show ? 'Hide table' : 'Data table';
+    this.announce(show ? 'Data table shown. Press T again to hide it.' : 'Data table hidden.');
+  }
+
+  /** Keyboard shortcuts, as listed by the `?` key. */
+  get keyboardShortcuts(): [string, string][] {
+    return [
+      ['← / →', 'Previous / next item'],
+      ['↑ / ↓', 'Previous / next series'],
+      ['Shift + arrows', 'Rotate the camera'],
+      ['+ / −', 'Zoom in / out'],
+      ['Home / End', 'First / last item'],
+      ['Page Up / Page Down', 'Jump a tenth of the items'],
+      ['Enter', 'Activate the item'],
+      ['Esc', 'Leave item navigation, close panels'],
+      ['T', 'Show / hide the data table'],
+      ...(this.options.sonification ? ([['S', 'Play the series as tones (again to stop)']] as [string, string][]) : []),
+      ['?', 'Show / hide these shortcuts'],
+    ];
+  }
+
+  private toggleHelp(): void {
+    const show = this.helpEl.hidden;
+    this.helpEl.hidden = !show;
+    if (!show) return;
+    if (this.tableVisible) this.toggleDataTable(false);
+    const h = document.createElement('div');
+    h.className = 'rgl-panel-title';
+    h.textContent = 'Keyboard shortcuts';
+    const dl = document.createElement('dl');
+    for (const [k, a] of this.keyboardShortcuts) {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = a;
+      dl.append(dt, dd);
+    }
+    this.helpEl.replaceChildren(h, dl);
+    this.announce(`Keyboard shortcuts. ${this.keyboardShortcuts.map(([k, a]) => `${k.replace('← / →', 'Left and right arrows').replace('↑ / ↓', 'Up and down arrows').replace('?', 'Question mark')}: ${a}.`).join(' ')}`);
+  }
+
+  private handleKey(e: KeyboardEvent): void {
+    if (this.options.keyboardNavigation === false || e.altKey) return;
+    const key = e.key;
+    const onRoot = e.target === this.root;
+    const plain = !e.ctrlKey && !e.metaKey;
+    if ((key === 't' || key === 'T') && plain) {
+      e.preventDefault();
+      this.toggleDataTable();
+      if (!this.tableVisible && !onRoot) this.root.focus();
+      return;
+    }
+    if (key === '?') {
+      e.preventDefault();
+      this.toggleHelp();
+      return;
+    }
+    if (key === 'Escape' && (this.tableVisible || !this.helpEl.hidden)) {
+      e.preventDefault();
+      if (this.tableVisible) this.toggleDataTable(false);
+      this.helpEl.hidden = true;
+      if (!onRoot) this.root.focus();
+      return;
+    }
+    if (!onRoot) return;
+    // Camera: Shift + arrows rotate, + / - zoom.
+    const step = 0.08;
+    const cam: Record<string, () => void> = {
+      ArrowLeft: () => (this.vAz = step),
+      ArrowRight: () => (this.vAz = -step),
+      ArrowUp: () => (this.vEl = step * 0.6),
+      ArrowDown: () => (this.vEl = -step * 0.6),
+    };
+    if (e.shiftKey && cam[key]) {
+      e.preventDefault();
+      this.azTarget = null;
+      this.takeAngles();
+      cam[key]();
+      this.engine.invalidate(this);
+      return;
+    }
+    if (key === '+' || key === '=' || key === '-') {
+      e.preventDefault();
+      this.zoomTo(this.dist * (key === '-' ? 1.1 : 0.9));
+      this.engine.invalidate(this);
+      return;
+    }
+    const grouping = this.groups();
+    const groups = grouping.lists;
+    if (!groups.length) return;
+    const cur = this.focusItem;
+    let g = cur === null ? 0 : grouping.group[cur];
+    let r = cur === null ? -1 : grouping.pos[cur];
+    const n = () => groups[g].length;
+    switch (key) {
+      case 'ArrowRight':
+        r = Math.min(n() - 1, r + 1);
+        break;
+      case 'ArrowLeft':
+        r = Math.max(0, r - 1);
+        break;
+      case 'ArrowDown':
+      case 'ArrowUp':
+        g = (g + (key === 'ArrowDown' ? 1 : groups.length - 1)) % groups.length;
+        r = Math.max(0, Math.min(n() - 1, r));
+        break;
+      case 'Home':
+        if (e.ctrlKey || e.metaKey) g = 0;
+        r = 0;
+        break;
+      case 'End':
+        if (e.ctrlKey || e.metaKey) g = groups.length - 1;
+        r = n() - 1;
+        break;
+      case 'PageDown':
+        r = Math.min(n() - 1, r + Math.max(1, Math.round(n() / 10)));
+        break;
+      case 'PageUp':
+        r = Math.max(0, r - Math.max(1, Math.round(n() / 10)));
+        break;
+      case 'Escape':
+        // Nothing focused: let Escape reach the page (e.g. to close a dialog the chart sits in).
+        if (cur === null) return;
+        e.preventDefault();
+        this.focusItem = null;
+        this.hl = null;
+        this.fadeTarget = 0;
+        this.showTooltip(null);
+        this.announce('Left item navigation.');
+        this.engine.invalidate(this);
+        return;
+      case 'Enter':
+      case ' ': {
+        if (cur === null) return;
+        e.preventDefault();
+        const it = this.items[cur];
+        const s = project(this.viewProj, it.pos, this.width, this.height);
+        this.options.onItemClick?.({ ...it.info, anchor: { x: s?.x ?? 0, y: s?.y ?? 0 } });
+        return;
+      }
+      case 's':
+      case 'S':
+        if (!this.options.sonification || !plain) return;
+        e.preventDefault();
+        this.sonify(groups[g]);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    r = Math.max(0, Math.min(n() - 1, r));
+    const idx = groups[g][r];
+    const prevGroup = cur === null ? -1 : grouping.group[cur];
+    this.focusItem = idx;
+    const it = this.items[idx];
+    // Turn the camera so the item faces the viewer (not with reduced motion).
+    if (!prefersReducedMotion() && this.options.animation !== false) {
+      const radius = Math.hypot(it.pos[0], it.pos[2]);
+      if (radius > 0.15) {
+        const want = Math.atan2(it.pos[0], it.pos[2]);
+        let d = want - this.az;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        if (Math.abs(d) > 1.05) this.azTarget = this.az + d - Math.sign(d) * 0.7;
+      }
+    }
+    const next: [number, number] = [it.info.seriesIndex, this.options.type === 'surface' ? -1 : (it.info.hlIndex ?? it.info.dataIndex)];
+    this.hl = next;
+    this.fadeTarget = this.options.type !== 'surface' ? 1 : 0;
+    this.fade = Math.max(this.fade, 0.001);
+    const seriesNote = groups.length > 1 && prevGroup !== g ? ` Series ${g + 1} of ${groups.length}.` : '';
+    this.announce(`${this.describeItem(it.info)}. ${r + 1} of ${n()}.${seriesNote}`);
+    this.engine.invalidate(this);
+  }
+
+  /** Focus ring and tooltip on the keyboard-focused item (projected every frame, the camera may move). */
+  private drawFocus(): void {
+    if (this.focusItem === null || document.activeElement !== this.root) return;
+    const it = this.items[this.focusItem];
+    if (!it) return;
+    const s = project(this.viewProj, it.pos, this.width, this.height);
+    if (!s) return;
+    const g = this.overlay.getContext('2d')!;
+    g.save();
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.strokeStyle = this.theme.focusRing;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(s.x, s.y, 9, 0, Math.PI * 2);
+    g.stroke();
+    g.restore();
+    this.showTooltip({ ...it.info, anchor: { x: s.x, y: s.y } });
+  }
+
+  /** Plays the items of a series as tones (pitch from the first numeric row). */
+  private sonify(list: number[]): void {
+    if (this.sound) {
+      this.sound.stop();
+      this.announce('Sound stopped.');
+      return;
+    }
+    const AC = (globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext ?? (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return this.announce('Sound is not available in this browser.');
+    const num = (t: string) => Number(t.replace(/[^0-9.eE+-]/g, ''));
+    const take = Math.min(list.length, 64);
+    const vals: number[] = [];
+    for (let k = 0; k < take; k++) {
+      const it = this.items[list[Math.floor((k * list.length) / take)]];
+      const row = it.info.rows.find((r) => /value|count|magnitude/i.test(r.label)) ?? it.info.rows[it.info.rows.length - 1];
+      const v = row ? num(row.value) : NaN;
+      if (Number.isFinite(v)) vals.push(v);
+    }
+    if (!vals.length) return this.announce('Nothing to play.');
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    const ctx = new AC();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.connect(gain).connect(ctx.destination);
+    const step = Math.max(0.09, Math.min(0.2, 6 / vals.length));
+    const t0 = ctx.currentTime + 0.05;
+    gain.gain.setValueAtTime(0.0001, t0);
+    vals.forEach((v, i) => {
+      const t = t0 + i * step;
+      osc.frequency.setValueAtTime(220 * Math.pow(4, hi > lo ? (v - lo) / (hi - lo) : 0.5), t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + step * 0.9);
+    });
+    const stop = () => {
+      if (this.sound?.ctx !== ctx) return;
+      this.sound = null;
+      try {
+        osc.stop();
+      } catch {
+        /* already stopped */
+      }
+      void ctx.close();
+    };
+    osc.onended = stop;
+    osc.start(t0);
+    osc.stop(t0 + vals.length * step + 0.05);
+    this.sound = { ctx, stop };
+    this.announce(`Playing ${vals.length} tones. Press S to stop.`);
+  }
+}
+
+const TYPE_NAMES_3D: Record<string, string> = { stackedBar: 'stacked bar', vectorField: 'vector field' };
+
+/** One-paragraph summary of a 3D chart from its options. */
+function summary3d(o: Chart3DOptions, count: number, f: ReturnType<typeof getFormatter>): string {
+  const fv = (v: number) => (o.valueFormatter ? o.valueFormatter(v) : f.number(v));
+  const extremes = (entries: { name: string; v: number }[]) => {
+    if (!entries.length) return '';
+    const hi = entries.reduce((a, e) => (e.v > a.v ? e : a));
+    const lo = entries.reduce((a, e) => (e.v < a.v ? e : a));
+    return ` Highest ${hi.name} (${fv(hi.v)}), lowest ${lo.name} (${fv(lo.v)}).`;
+  };
+  const share = (data: { label: string; value: number }[], noun: string) => {
+    const total = data.reduce((a, d) => a + d.value, 0);
+    const top = data.reduce((a, d) => (d.value > a.value ? d : a), data[0]);
+    return top ? `${data.length} ${noun}s, total ${fv(total)}. Largest: ${top.label}, ${Math.round((top.value / (total || 1)) * 100)}%.` : '';
+  };
+  switch (o.type) {
+    case 'bar':
+      return `${o.z.length} rows (${o.z.join(', ')}) by ${o.x.length} columns.${extremes(o.z.flatMap((z, zi) => o.x.map((x, xi) => ({ name: `${x}, ${z}`, v: o.values[zi]?.[xi] ?? 0 }))))}`;
+    case 'scatter':
+      return `${o.series.length} series: ${o.series.map((s) => `${s.label} (${s.data.length} points)`).join(', ')}.`;
+    case 'surface': {
+      const vals: number[] = [];
+      for (let j = 0; j < o.zs.length; j++) for (let i = 0; i < o.xs.length; i++) vals.push(typeof o.values === 'function' ? o.values(o.xs[i], o.zs[j]) : (o.values[j]?.[i] ?? 0));
+      return `A surface over ${o.xs.length} by ${o.zs.length} grid points, values from ${fv(minOf(vals))} to ${fv(maxOf(vals))}.`;
+    }
+    case 'pie':
+      return share(o.data, 'slice');
+    case 'funnel':
+      return `${o.data.length} stages from ${o.data[0]?.label} (${fv(o.data[0]?.value ?? 0)}) to ${o.data[o.data.length - 1]?.label} (${fv(o.data[o.data.length - 1]?.value ?? 0)}).`;
+    case 'ribbon':
+      return `${o.series.length} series over ${o.x.length} steps.${extremes(o.series.flatMap((s) => s.data.map((v, i) => ({ name: `${s.label} at ${o.x[i]}`, v }))))}`;
+    case 'stackedBar':
+      return `${o.stacks.length} stacked layers (${o.stacks.map((s) => s.label).join(', ')}) over ${o.z.length} rows and ${o.x.length} columns.`;
+    default:
+      return `${count} items.`;
   }
 }
 

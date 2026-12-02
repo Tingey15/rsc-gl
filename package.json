@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "gen:api": "node scripts/gen-api.mjs",
-    "size": "cd scripts/size && node size.mjs"
+    "size": "cd scripts/size && node size.mjs",
+    "size:docs": "cd scripts/size && node size.mjs --json ../../apps/docs/src/generated/sizes.json"
   },
   "engines": {
     "node": ">=20"

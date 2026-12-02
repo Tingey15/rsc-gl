@@ -1,4 +1,5 @@
-export { Chart3D, type Chart3DOptions, type Bar3DOptions, type Scatter3DOptions, type Surface3DOptions, type Scatter3DPoint, type Axis3DOptions, type CameraOptions, type Item3D, type Extra3DOptions } from './chart3d';
+export { Chart3D, type Chart3DOptions, type Bar3DOptions, type Scatter3DOptions, type Surface3DOptions, type Scatter3DPoint, type Axis3DOptions, type CameraOptions, type Rect2D, type Item3D, type Extra3DOptions } from './chart3d';
+export { flatPose, match2D, plotRectOf2D, type FlatPoseOptions, type Match2DOptions } from './pose';
 export { BoxMark, SpriteMark, SurfaceMark, Lines3D, TextMark3D, type BoxAttrs, type SpriteAttrs, type Frame3D, type Label3D } from './marks3d';
 export { perspective, lookAt, multiply, project, type Mat4, type Vec3 } from './math';
 export { MeshMark3D, type MeshPart } from './mesh3d';

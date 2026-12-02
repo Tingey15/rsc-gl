@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentType } from 'react';
+import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChartsEngineProvider, setReducedMotionPolicy, systemPrefersReducedMotion } from '@rsc-gl/react';
 import { RenderEngine } from '@rsc-gl/core';
 import { SiteContext, type SiteSettings } from './components/docs';
@@ -37,16 +37,52 @@ function useLinkInterception() {
   }, []);
 }
 
-function Toc({ path }: { path: string }) {
+/** A page whose code failed to load (offline, or an old chunk after a redeploy): offer a reload instead of a blank app. */
+class PageBoundary extends Component<{ title: string; children: ReactNode }, { error: Error | null }> {
+  override state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  override render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="page-loading" role="alert">
+        <p>Couldn't load {this.props.title}. Check your connection, then reload the page.</p>
+        <button className="btn" data-primary onClick={() => location.reload()}>
+          Reload page
+        </button>
+      </div>
+    );
+  }
+}
+
+/** `pageKey` changes whenever the page content remounts (route, backend, motion setting). */
+function Toc({ pageKey }: { pageKey: string }) {
   const [items, setItems] = useState<{ id: string; text: string; level: number }[]>([]);
   const [active, setActive] = useState('');
+  const jumped = useRef('');
   useEffect(() => {
-    const t = setTimeout(() => {
+    const scan = () => {
       const hs = [...document.querySelectorAll<HTMLElement>('.content [data-toc]')];
       setItems(hs.map((h) => ({ id: h.id, text: h.firstChild?.textContent ?? '', level: h.dataset.level === '3' ? 3 : 2 })));
-    }, 50);
-    return () => clearTimeout(t);
-  }, [path]);
+      // A deep link (#section) can only scroll once the page's code has loaded and rendered it.
+      const id = decodeURIComponent(location.hash.slice(1));
+      const target = id && jumped.current !== `${pageKey}#${id}` ? document.getElementById(id) : null;
+      if (target) {
+        jumped.current = `${pageKey}#${id}`;
+        target.scrollIntoView();
+      }
+    };
+    const t = setTimeout(scan, 50);
+    // Pages load on demand: scan again when the page replaces the loading placeholder.
+    const content = document.querySelector('.content');
+    const mo = new MutationObserver(scan);
+    if (content) mo.observe(content, { childList: true });
+    return () => {
+      clearTimeout(t);
+      mo.disconnect();
+    };
+  }, [pageKey]);
   useEffect(() => {
     const on = () => {
       let cur = '';
@@ -138,7 +174,8 @@ export function App() {
   );
 
   const route = ROUTES.find((r) => r.path === path) ?? ROUTES.find((r) => r.path === '/')!;
-  const Comp = route.component as ComponentType;
+  const Comp = route.component;
+  const pageKey = `${route.path}|${backend}|${forceMotion}`;
   const groups = useMemo(() => {
     const g = new Map<string, RouteDef[]>();
     for (const r of ROUTES) {
@@ -213,7 +250,14 @@ export function App() {
               <div className="nav-group" key={group}>
                 <div className="nav-title">{group}</div>
                 {routes.map((r) => (
-                  <a key={r.path} className="nav-link" href={withBase(r.path)} aria-current={r.path === route.path ? 'page' : undefined}>
+                  <a
+                    key={r.path}
+                    className="nav-link"
+                    href={withBase(r.path)}
+                    aria-current={r.path === route.path ? 'page' : undefined}
+                    onPointerEnter={() => r.component.preload()}
+                    onFocus={() => r.component.preload()}
+                  >
                     {r.title}
                     {r.badge && (
                       <span className="badge" data-kind={r.badge.toLowerCase()}>
@@ -225,10 +269,20 @@ export function App() {
               </div>
             ))}
           </nav>
-          <main className="content" key={`${route.path}|${backend}|${forceMotion}`}>
-            <Comp />
+          <main className="content" key={pageKey}>
+            <PageBoundary title={route.title}>
+              <Suspense
+                fallback={
+                  <div className="page-loading" role="status">
+                    Loading {route.title}…
+                  </div>
+                }
+              >
+                <Comp />
+              </Suspense>
+            </PageBoundary>
           </main>
-          <Toc path={route.path} />
+          <Toc pageKey={pageKey} />
         </div>
       </ChartsEngineProvider>
     </SiteContext.Provider>

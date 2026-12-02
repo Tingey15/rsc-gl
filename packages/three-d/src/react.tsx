@@ -14,6 +14,9 @@ function fnId(f: object): number {
   return id;
 }
 
+/** Formatters are read at layout (labels, tooltips, the summary); keyed by source so inline arrows don't relayout every render. */
+const FORMAT_FNS = new Set(['valueFormatter', 'format']);
+
 type Common = { width?: number | string; height?: number | string; className?: string; style?: CSSProperties };
 
 function Chart3DHost({ options, width, height, className, style }: Common & { options: Chart3DOptions }) {
@@ -31,14 +34,21 @@ function Chart3DHost({ options, width, height, className, style }: Common & { op
       chart.current = null;
     };
   }, [engineOpts]);
-  // Data functions (e.g. surface `values`) participate by identity; callbacks do not.
-  const sig = JSON.stringify(options, (k, v) => (typeof v === 'function' ? (k === 'values' ? `fn#${fnId(v)}` : undefined) : v));
+  // Functions read at layout take part: surface `values` by identity, formatters by source text.
+  // Callbacks do not (see syncCallbacks below).
+  const sig = JSON.stringify(options, (k, v) =>
+    typeof v === 'function' ? (k === 'values' ? `fn#${fnId(v)}` : FORMAT_FNS.has(k) ? `fmt:${String(v)}` : undefined) : v,
+  );
   const applied = useRef(sig);
   useEffect(() => {
     if (applied.current === sig) return;
     applied.current = sig;
     chart.current?.setOptions(latest.current);
   }, [sig]);
+  // Callbacks are left out of the signature; hand the latest ones over on every render.
+  useEffect(() => {
+    chart.current?.syncCallbacks(options);
+  });
   return <div ref={host} className={className} style={{ position: 'relative', width: width ?? '100%', height: height ?? 420, ...style }} />;
 }
 

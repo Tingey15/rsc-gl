@@ -29,7 +29,7 @@ import SvgExportSrc from '../demos/more/SvgExportDemo.tsx?raw';
 import DecimationDemo from '../demos/more/DecimationDemo';
 import DecimationSrc from '../demos/more/DecimationDemo.tsx?raw';
 import api from '../generated/api.json';
-import { Callout, Demo, H2, Page, useSite } from '../components/docs';
+import { Callout, Demo, H2, Page, useSite, inline } from '../components/docs';
 import { CodeBlock } from '../components/highlight';
 
 export function MorphPage() {
@@ -112,7 +112,7 @@ export function GeneratedApiPage() {
               extends <code>{i.extends}</code>
             </p>
           )}
-          {i.doc && <p style={{ marginTop: 4 }}>{i.doc}</p>}
+          {i.doc && <p style={{ marginTop: 4 }}>{inline(i.doc)}</p>}
           <table className="props">
             <thead>
               <tr>
@@ -133,7 +133,7 @@ export function GeneratedApiPage() {
                   <td>
                     <code>{p.type}</code>
                   </td>
-                  <td>{p.doc || '–'}</td>
+                  <td>{p.doc ? inline(p.doc) : '–'}</td>
                 </tr>
               ))}
             </tbody>

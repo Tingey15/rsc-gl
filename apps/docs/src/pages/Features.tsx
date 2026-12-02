@@ -1,3 +1,4 @@
+import { withBase } from '../base';
 import { BarChart, LineChart } from '@rsc-gl/react';
 import AnimatedUpdates from '../demos/misc/AnimatedUpdates';
 import AnimatedUpdatesSrc from '../demos/misc/AnimatedUpdates.tsx?raw';
@@ -29,7 +30,9 @@ export function AnimationPage() {
       <H2>Data transitions</H2>
       <p>
         Items are matched by key across updates: existing items animate from their <em>on-screen</em> position (even mid-transition), new items enter
-        (bars grow from the baseline, points scale in, slices sweep), and removed items exit before they are dropped.
+        (bars grow from the baseline, points scale in, slices sweep), and removed items exit before they are dropped. Pick any chart type below and
+        try new data, more or fewer items, a replayed entrance, and different easings, staggers and durations. Loading states have their own
+        animation: see <a href={withBase('/features/loading')}>Loading → chart</a>.
       </p>
       <Demo title="AnimatedUpdates.tsx" code={AnimatedUpdatesSrc}>
         <AnimatedUpdates />
@@ -237,53 +240,6 @@ export function LocalizationPage() {
           { name: 'noDataText / loadingText', type: 'string', description: 'Localizable built-in strings.' },
         ]}
       />
-    </Page>
-  );
-}
-
-export function AccessibilityPage() {
-  const { scheme } = useSite();
-  return (
-    <Page title="Accessibility" lede="Canvas charts with a semantic HTML layer: keyboard navigation, live announcements, generated descriptions and accessible legends.">
-      <H2>Keyboard navigation</H2>
-      <p>Click the chart (or Tab to it) and use the keys below. The focused item is highlighted, its tooltip opens, and a live region announces it.</p>
-      <Demo>
-        <BarChart height={260} colorScheme={scheme} title="Quarterly revenue" xAxis={[{ data: ['Q1', 'Q2', 'Q3', 'Q4'] }]} series={[{ data: [42, 58, 61, 77], label: '2025' }, { data: [51, 63, 70, 88], label: '2026' }]} />
-      </Demo>
-      <table className="props">
-        <thead>
-          <tr>
-            <th>Key</th>
-            <th>Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {[
-            ['← / →', 'Previous / next item in the series'],
-            ['↑ / ↓', 'Previous / next series'],
-            ['Home / End', 'First / last item'],
-            ['Enter / Space', 'Activate (onItemClick, popovers)'],
-            ['Esc', 'Leave item navigation'],
-          ].map(([k, a]) => (
-            <tr key={k}>
-              <td>
-                <code>{k}</code>
-              </td>
-              <td>{a}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <H2>Semantics</H2>
-      <ul>
-        <li>
-          The root has <code>role="graphics-document"</code> and an <code>aria-label</code> generated from the title, chart type and series names (override
-          it with <code>description</code>).
-        </li>
-        <li>Legend entries are buttons with <code>aria-pressed</code>; tooltips use <code>role="tooltip"</code>; gauges use <code>role="meter"</code>.</li>
-        <li>The GPU and overlay canvases are <code>aria-hidden</code>. All information is available through the semantic layer.</li>
-        <li>Reduced-motion preferences disable transitions.</li>
-      </ul>
     </Page>
   );
 }

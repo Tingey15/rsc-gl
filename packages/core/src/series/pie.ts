@@ -5,7 +5,9 @@ import { contrastText, resolveColor, rgbaToCss, withAlpha } from '../theme/color
 import type { Datum, PieDatum, PieSeriesOptions, TooltipItem } from '../types';
 import { formatSeriesValue } from './format-value';
 import { toNumber } from './normalize';
+import { percentText, shareSummary, shownPoints, summarizeEach, valueText } from '../a11y/describe';
 import type { HitResult, LayoutContext, LegendEntry, ResolvedSeries, SeriesDefinition, SeriesPoint, SeriesRenderer } from './types';
+import { indexBy } from './lookup';
 
 type PieSeries = ResolvedSeries<PieSeriesOptions>;
 
@@ -204,7 +206,7 @@ class PieRenderer implements SeriesRenderer {
   }
 
   itemAnchor(seriesId: string, dataIndex: number, now: number) {
-    const sl = this.slices.find((x) => x.series.id === seriesId && x.point.index === dataIndex);
+    const sl = indexBy(this.slices, (x) => `${x.series.id}|${x.point.index}`).get(`${seriesId}|${dataIndex}`);
     if (!sl) return null;
     const a = this.mark.currentState(`${sl.series.id}|${sl.point.key}`, now) ?? sl.arc;
     const mid = (a.startAngle + a.endAngle) / 2;
@@ -293,5 +295,10 @@ export const pieSeries: SeriesDefinition<PieSeriesOptions> = {
   formatValue(s, p, f) {
     return formatSeriesValue(s, p.y, f, 'tooltip', p.index);
   },
+  describeItem(s, p, f) {
+    const total = shownPoints(s).reduce((a, q) => a + Math.max(0, q.y as number), 0);
+    return `${p.label ?? String(p.x)}, ${percentText(p.y ?? 0, total, f)}, ${valueText(s, p.y, f, p.index)} of ${valueText(s, total, f)}`;
+  },
+  summarize: (series, f) => summarizeEach(series, (s) => shareSummary(s, f, 'slice')),
   createRenderer: (device) => new PieRenderer(device),
 };

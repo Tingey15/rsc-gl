@@ -13,6 +13,7 @@ const CARDS = [
   { href: '/charts/pie', title: 'Pie & donut', text: 'SDF slices, padding, rounded corners' },
   { href: '/charts/sparkline-gauge', title: 'Sparklines & gauges', text: 'Compact KPI visuals' },
   { href: '/charts/combo', title: 'Combo & dual axes', text: 'Mixed series and secondary axes' },
+  { href: '/charts/histogram', title: 'Histogram', text: 'Binning, density curves, 1M values live' },
   { href: '/3d/surface', title: '3D surfaces', text: 'Lit height fields that morph' },
   { href: '/3d/bars', title: '3D bars', text: 'Instanced, lit category grids' },
   { href: '/3d/scatter', title: '3D scatter', text: 'Sphere sprites with orbit camera' },
@@ -65,6 +66,10 @@ export function OverviewPage() {
           <code>&lt;BarChart series=… /&gt;</code>).
         </li>
       </ul>
+      <p>
+        See it measured on the <a href={withBase('/showcase')}>showcase page</a>: a 1M-row crossfilter, a 2M-point density map, 50 streaming charts and
+        64 charts on one GPU device.
+      </p>
     </Page>
   );
 }
@@ -273,7 +278,7 @@ export function ApiReferencePage() {
           { name: 'animation', type: 'boolean | AnimationOptions', description: 'Transitions.' },
           { name: 'hiddenSeries / defaultHiddenSeries', type: 'string[]', description: 'Controlled / initial visibility.' },
           { name: 'highlightedItem', type: 'ItemIdentifier | null', description: 'Controlled highlight.' },
-          { name: 'highlightScope', type: '{ highlight, fade }', description: 'Highlight behaviour.' },
+          { name: 'highlightScope', type: '{ highlight, fade }', description: 'Highlight behavior.' },
           { name: 'loading / noDataText', type: 'boolean / string', description: 'Overlays.' },
           { name: 'keyboardNavigation', type: 'boolean', default: 'true', description: 'Arrow-key navigation.' },
           { name: 'on…', type: 'onItemClick, onAxisClick, onItemContextMenu, onHighlightChange, onHiddenSeriesChange, onLegendClick', description: 'Events.' },

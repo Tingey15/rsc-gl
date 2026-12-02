@@ -8,6 +8,7 @@ import { GeomRenderer, type GeomHit, type GeomLabel, type GeomLine, type GeomOut
 import { toNumber, toResolvedSeries } from './normalize';
 import type { LayoutContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { minOf, maxOf } from '../data/extent';
+import { plainX, seriesSummary, summarizeEach, valueText } from '../a11y/describe';
 
 export interface RadialLineSeriesOptions extends BaseSeriesOptions {
   type: 'radialLine';
@@ -219,5 +220,7 @@ export const radialLineSeries: SeriesDefinition<RadialLineSeriesOptions> = {
     return toResolvedSeries(o, [{ id: o.id ?? `radialLine-${ctx.nextIndex()}`, label: o.label ?? 'Series', points }], ctx, 'line');
   },
   formatValue: (s, p, f) => `${p.x instanceof Date ? p.x.toLocaleDateString() : String(p.x)}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem: (s, p, f) => `${s.label}, ${s.options.angleFormatter ? s.options.angleFormatter(p.x as never) : plainX(p.x)}: ${valueText(s, p.y, f, p.index)}`,
+  summarize: (series, f) => summarizeEach(series, (s) => seriesSummary(s, f, { formatX: (_, v) => (s.options.angleFormatter ? s.options.angleFormatter(v as never) : plainX(v)) })),
   createRenderer: (d) => new RadialLineRenderer(d),
 };

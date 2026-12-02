@@ -13,6 +13,8 @@ import { formatSeriesValue } from './format-value';
 import { normalizeGroups, stackSeries, toNumber, toResolvedSeries, uniqueValues } from './normalize';
 import type { HitResult, LayoutContext, ResolvedSeries, SeriesDefinition, SeriesRenderer } from './types';
 import { minOf, maxOf } from '../data/extent';
+import { changeText, seriesSummary, summarizeEach, valueText, xText } from '../a11y/describe';
+import { indexBy } from './lookup';
 
 type PathSeries = ResolvedSeries<LineSeriesOptions | AreaSeriesOptions>;
 /** Union of line + area options for code paths shared by both. */
@@ -209,6 +211,7 @@ class PathRenderer implements SeriesRenderer {
       const color = withAlpha(s.color, o.opacity ?? 1);
       if (showLine) {
         geom.line ??= new LineMark(this.device);
+        geom.line.morphSeries = s.index;
         geom.line.style = {
           color,
           width: resolveLineWidth(o.lineWidth, 2),
@@ -223,6 +226,7 @@ class PathRenderer implements SeriesRenderer {
       }
       if (isArea) {
         geom.area ??= new AreaMark(this.device);
+        geom.area.morphSeries = s.index;
         const gradient = !!o.gradient;
         geom.area.style = {
           color: withAlpha(s.color, s.type === 'area' ? (o.opacity ?? 0.8) : gradient ? 0.45 : 0.3),
@@ -430,7 +434,7 @@ class PathRenderer implements SeriesRenderer {
 
   itemAnchor(seriesId: string, dataIndex: number) {
     const g = this.geoms.get(seriesId);
-    const p = g?.px.find((pt) => pt.index === dataIndex && pt.defined);
+    const p = g && indexBy(g.px, (pt) => (pt.defined ? String(pt.index) : null)).get(String(dataIndex));
     return p ? { x: p.x, y: p.y } : null;
   }
 
@@ -541,6 +545,15 @@ function createPathDefinition<O extends LineSeriesOptions | AreaSeriesOptions>(t
       if (stacked.length) stackSeries(stacked as ResolvedSeries[], 'none');
     },
     requirements: (series) => pathRequirements(series as PathSeries[]),
+    describeItem(s, p, f, ctx) {
+      const at = `${s.label}, ${xText(s, p.x, ctx)}`;
+      // Range areas (metricStart / metricEnd) read as a span.
+      if ((s.options as AreaSeriesOptions).metricStart && p.y0 !== undefined) return `${at}: ${valueText(s, p.y0, f)} to ${valueText(s, p.y1 ?? p.y, f, p.index)}`;
+      const prev = s.points[p.index - 1];
+      const change = prev && prev.index === p.index - 1 && prev.y !== null && p.y !== null ? `, ${changeText(s, prev.y, p.y, f)} from previous` : '';
+      return `${at}: ${valueText(s, p.y, f, p.index)}${change}`;
+    },
+    summarize: (series, f, ctx) => summarizeEach(series, (s) => seriesSummary(s, f, ctx)),
     createRenderer: (device) => new PathRenderer(device),
   };
 }

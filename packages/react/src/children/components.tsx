@@ -506,6 +506,48 @@ export interface VennProps {
   orientation?: '0deg' | '90deg' | '180deg' | '270deg';
 }
 
+/** A histogram of the `metric` values in the chart rows. */
+export interface HistogramProps extends MarkEvents {
+  /** Field holding the raw values. Default 'value'. */
+  metric?: string;
+  /**
+   * Second field: bins pairs (`metric` on x, `yMetric` on y) into a grid of cells colored
+   * by count, a 2D histogram (heatmap on numeric axes).
+   */
+  yMetric?: string;
+  /** 2D histogram: bins on each axis (override `bins`). */
+  binsX?: number | number[];
+  binsY?: number | number[];
+  /** 2D histogram: color ramp. Default 'viridis'. */
+  colorScheme?: string;
+  /** 2D histogram: 'log' or 'sqrt' bring out sparse cells. Default 'linear'. */
+  colorScale?: 'linear' | 'sqrt' | 'log';
+  /** Field that splits the values into groups (overlaid or stacked). */
+  color?: string;
+  /** Bin count, or explicit bin edges. Default: from `binMethod`. */
+  bins?: number | number[];
+  /** Default 'sturges'. */
+  binMethod?: 'sturges' | 'scott' | 'freedman-diaconis' | 'sqrt';
+  /** Value range to bin. Default: the data extent. */
+  domain?: [number, number];
+  /** Round bin edges to nice numbers. Default true unless `domain` is set. */
+  nice?: boolean;
+  /** Gap between bins in px. Default 1. */
+  binGap?: number;
+  /** Default 'count'. */
+  normalize?: 'count' | 'percent' | 'density';
+  cumulative?: boolean;
+  /** Groups drawn over each other or stacked. Default 'overlay'. */
+  layout?: 'overlay' | 'stacked';
+  /** Overlays a kernel density curve. */
+  densityCurve?: boolean | { bandwidth?: number; color?: string; width?: number };
+  opacity?: number;
+  /** Series name (single group). */
+  name?: string;
+  numberFormat?: NumberFormat;
+  children?: ReactNode;
+}
+
 type Kind =
   | 'bar'
   | 'line'
@@ -527,6 +569,7 @@ type Kind =
   | 'metricRange'
   | 'bullet'
   | 'venn'
+  | 'histogram'
   | 'axisAnnotation'
   | 'axisThumbnail'
   | 'axisGroup'
@@ -569,6 +612,7 @@ export const TrendlineAnnotation = /*#__PURE__*/ spec<TrendlineAnnotationProps>(
 export const MetricRange = /*#__PURE__*/ spec<MetricRangeProps>('metricRange', 'MetricRange');
 export const Bullet = /*#__PURE__*/ spec<BulletProps>('bullet', 'Bullet');
 export const Venn = /*#__PURE__*/ spec<VennProps>('venn', 'Venn');
+export const Histogram = /*#__PURE__*/ spec<HistogramProps>('histogram', 'Histogram');
 export const AxisAnnotation = /*#__PURE__*/ spec<AxisAnnotationProps>('axisAnnotation', 'AxisAnnotation');
 export const AxisThumbnail = /*#__PURE__*/ spec<AxisThumbnailProps>('axisThumbnail', 'AxisThumbnail');
 export const AxisGroup = /*#__PURE__*/ spec<AxisGroupProps>('axisGroup', 'AxisGroup');

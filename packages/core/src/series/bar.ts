@@ -8,6 +8,8 @@ import { normalizeGroups, stackSeries, toResolvedSeries, uniqueValues } from './
 import type { HitResult, LayoutContext, ResolvedSeries, SeriesDefinition, SeriesRenderer } from './types';
 import { formatSeriesValue } from './format-value';
 import { minOf, maxOf } from '../data/extent';
+import { changeText, seriesSummary, summarizeEach, valueText, xText } from '../a11y/describe';
+import { indexBy } from './lookup';
 
 type BarSeries = ResolvedSeries<BarSeriesOptions>;
 
@@ -251,7 +253,7 @@ class BarRenderer implements SeriesRenderer {
   }
 
   itemAnchor(seriesId: string, dataIndex: number, now: number) {
-    const geo = this.geoms.find((g) => g.series.id === seriesId && g.index === dataIndex);
+    const geo = indexBy(this.geoms, (g) => `${g.series.id}|${g.index}`).get(`${seriesId}|${dataIndex}`);
     if (!geo) return null;
     const r = this.mark.currentState(geo.key, now) ?? geo.rect;
     return isHorizontal(geo.series) ? { x: r.x + r.width, y: r.y + r.height / 2 } : { x: r.x + r.width / 2, y: r.y };
@@ -310,5 +312,12 @@ export const barSeries: SeriesDefinition<BarSeriesOptions> = {
     const val = { values: vals, preferredType: 'linear' as const, includeZero: true };
     return horizontal ? { x: val, y: cat } : { x: cat, y: val };
   },
+  describeItem(s, p, f, ctx) {
+    const range = p.y0 !== undefined && p.y1 !== undefined && s.stack ? `, stacked from ${valueText(s, p.y0, f)} to ${valueText(s, p.y1, f)}` : '';
+    const prev = s.points[p.index - 1];
+    const change = prev && prev.index === p.index - 1 && prev.y !== null && p.y !== null ? `, ${changeText(s, prev.y, p.y, f)} from ${xText(s, prev.x, ctx)}` : '';
+    return `${s.label}, ${xText(s, p.x, ctx)}: ${valueText(s, p.y, f, p.index)}${range}${change}`;
+  },
+  summarize: (series, f, ctx) => summarizeEach(series, (s) => seriesSummary(s, f, ctx)),
   createRenderer: (device) => new BarRenderer(device),
 };

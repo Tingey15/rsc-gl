@@ -56,6 +56,21 @@ const attributes: AttributeSpec<RectAttrs> = {
   faded(v) {
     return { ...v, color: [v.color[0], v.color[1], v.color[2], 0] };
   },
+  center: (v) => ({ x: v.x + v.width / 2, y: v.y + v.height / 2 }),
+  morphContext: (items, s) => s.rectContext?.(items),
+  fromRing(v, s, seriesIndex, slot, context) {
+    const color = s.color(seriesIndex, slot);
+    const box = (b: { x: number; y: number; width: number; height: number }, c: RectAttrs['color']): RectAttrs => ({
+      ...v,
+      x: b.x,
+      y: b.y,
+      width: Math.max(0, b.width),
+      height: Math.max(0, b.height),
+      color: c,
+    });
+    const start = s.rect(v, seriesIndex, slot, context);
+    return { from: box(start.from, color), via: start.via && box(start.via, lerpColor(color, v.color, 0.5)) };
+  },
 };
 
 const GLSL_VS = /* glsl */ `

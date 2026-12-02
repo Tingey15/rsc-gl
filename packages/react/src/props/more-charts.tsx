@@ -6,6 +6,12 @@ import {
   chordSeries,
   funnelSeries,
   heatmapSeries,
+  histogramBins,
+  histogramSeries,
+  histogram2dSeries,
+  type Histogram2DSeriesOptions,
+  type HistogramSeriesOptions,
+  type TooltipOptions,
   mapSeries,
   morphSeries,
   type MorphSeriesOptions,
@@ -102,6 +108,62 @@ export const GanttChart = /*#__PURE__*/ forwardRef<ChartHandle, CommonChartProps
 });
 export const WaterfallChart = /*#__PURE__*/ seriesChart<WaterfallSeriesOptions>(waterfallSeries, 'WaterfallChart', { legend: false });
 export const BoxplotChart = /*#__PURE__*/ seriesChart<BoxplotSeriesOptions>(boxplotSeries, 'BoxplotChart');
+
+export type HistogramChartProps = CommonChartProps & { series: NoType<HistogramSeriesOptions>[] };
+
+/** Bin edges and group count of the first series (cached by the engine, so this is cheap). */
+function histogramShape(p: HistogramChartProps) {
+  let groups = 0;
+  let edges: Float64Array | null = null;
+  for (const s of p.series) {
+    const b = histogramBins(s, { dataset: p.dataset });
+    groups += b.groups.length;
+    edges ??= b.edges;
+  }
+  return { groups, edges: edges ?? new Float64Array(0) };
+}
+
+const HistogramBase = /*#__PURE__*/ seriesChart<HistogramSeriesOptions>(histogramSeries, 'HistogramChart');
+
+/** Default axis settings under the user's first axis (the user's values win). */
+const mergeFirst = (user: AxisOptions[] | undefined, defaults: AxisOptions): AxisOptions[] => (user?.length ? user.map((a, i) => (i === 0 ? { ...defaults, ...a } : a)) : [defaults]);
+
+/**
+ * Distribution of raw values: binning (count, thresholds or a rule), counts, shares or
+ * densities, cumulative bins, grouped overlay or stacked layouts, and a density curve.
+ */
+export const HistogramChart = /*#__PURE__*/ forwardRef<ChartHandle, HistogramChartProps>(function HistogramChart(p, ref) {
+  const { groups, edges } = histogramShape(p);
+  const n = edges.length - 1;
+  const s = p.series[0];
+  // The x axis spans the bin edges exactly; with few bins the ticks sit on the edges.
+  const xAxis = mergeFirst(p.xAxis, n > 0 ? { min: edges[0], max: edges[n], tickValues: n <= 12 ? Array.from(edges) : undefined } : {});
+  const fraction = !!s && (s.normalize === 'percent' || (s.normalize === 'density' && !!s.cumulative));
+  const yAxis = fraction ? mergeFirst(p.yAxis, { labelFormat: 'percentage' }) : p.yAxis;
+  const user = p.tooltip || undefined;
+  // Each tooltip row names its bin range, so the axis value header (the bin midpoint) is dropped.
+  const tooltip: TooltipOptions | false =
+    p.tooltip === false
+      ? false
+      : {
+          ...user,
+          filter: (ctx) => {
+            ctx.axisLabel = undefined;
+            return user?.filter ? user.filter(ctx) : true;
+          },
+        };
+  return <HistogramBase ref={ref} {...p} xAxis={xAxis} yAxis={yAxis} hideLegend={p.hideLegend ?? groups < 2} tooltip={tooltip} />;
+});
+HistogramChart.displayName = 'HistogramChart';
+
+/**
+ * 2D histogram: two numeric variables binned into a grid, each cell colored by its count
+ * (a heatmap on continuous axes). Pass rows with `xField` / `yField`, or `x` / `y` arrays.
+ */
+export const Histogram2DChart = /*#__PURE__*/ seriesChart<Histogram2DSeriesOptions>(histogram2dSeries, 'Histogram2DChart', {
+  legend: { position: 'right' },
+  noGrid: true,
+});
 
 /* Standalone layouts */
 export const FunnelChart = /*#__PURE__*/ seriesChart<FunnelSeriesOptions>(funnelSeries, 'FunnelChart', { legend: { position: 'right' }, noGrid: true });

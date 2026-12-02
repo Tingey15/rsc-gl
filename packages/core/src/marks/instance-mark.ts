@@ -1,5 +1,6 @@
 import type { GpuBuffer, GpuDevice, GpuPipeline, GpuUniforms, PipelineDescriptor, RenderPass } from '@rsc-gl/gpu';
 import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
+import { morphSource, type MorphSlot, type MorphSource, type MorphStart } from './morph-source';
 
 /** A single instance handed to a mark. `value` holds plain numeric attributes. */
 export interface MarkItem<T> {
@@ -28,6 +29,8 @@ export interface FrameState {
   dpr: number;
   /** (series, index, fadeAlpha, active) */
   highlight: [number, number, number, number];
+  /** A one-off frame for an export (drawn at the end of running transitions): marks must not change their own state. */
+  exporting?: boolean;
 }
 
 export interface AttributeSpec<T> {
@@ -39,12 +42,26 @@ export interface AttributeSpec<T> {
   lerp(a: T, b: T, t: number): T;
   /** Returns a copy of `v` faded out (used as the default exit state). */
   faded(v: T): T;
+  /**
+   * Start state after loading: the item as the loader drew it, and optionally a state its path bends
+   * through (see `morph-source.ts`). `context` comes from `morphContext` (e.g. the extent of each bar column).
+   */
+  fromRing?(v: T, source: MorphSource, seriesIndex: number, slot: MorphSlot, context: unknown): MorphStart<T>;
+  /** Per-update context for `fromRing`, computed once over all items. */
+  morphContext?(items: MarkItem<T>[], source: MorphSource): unknown;
+  /** Center of an item (hand-off order of loaders that sweep across the plot). */
+  center?(v: T): { x: number; y: number };
 }
+
+/** Above this many items a hand-off moves in straight lines (interpolated on the GPU) instead of curves. */
+const MAX_CURVED = 5000;
 
 interface LiveItem<T> {
   item: MarkItem<T>;
   from: T;
   to: T;
+  /** Control state of a curved (quadratic) path from `from` to `to`. */
+  via?: T;
   delay: number;
   exiting: boolean;
 }
@@ -71,6 +88,8 @@ export abstract class InstanceMark<T> {
   private cpu = new ArrayBuffer(0);
   /** >= 0 when the mark was filled through {@link updateDirect} (no keyed transitions). */
   private directCount = -1;
+  /** True while some item travels a curved path: states are then computed per frame on the CPU. */
+  private curved = false;
   opacity = 1;
 
   protected abstract attributes: AttributeSpec<T>;
@@ -115,6 +134,7 @@ export abstract class InstanceMark<T> {
     this.byKey.clear();
     this.directCount = count;
     this.dirtyBuffer = false;
+    this.curved = false;
     // The writer stores both start and end states, so the GPU can still animate.
     this.transition = transition;
     this.start = now;
@@ -129,7 +149,15 @@ export abstract class InstanceMark<T> {
   currentState(key: string, now: number): T | undefined {
     const l = this.byKey.get(key);
     if (!l) return undefined;
-    return this.attributes.lerp(l.from, l.to, this.progress(now, l.delay));
+    return this.stateAt(l, now);
+  }
+
+  /** On-screen state of a live item: straight interpolation, or a quadratic curve through `via`. */
+  private stateAt(l: LiveItem<T>, now: number): T {
+    const p = this.progress(now, l.delay);
+    const lerp = this.attributes.lerp;
+    if (!l.via) return lerp(l.from, l.to, p);
+    return lerp(lerp(l.from, l.via, p), lerp(l.via, l.to, p), p);
   }
 
   private progress(now: number, delay: number): number {
@@ -145,7 +173,7 @@ export abstract class InstanceMark<T> {
 
   /** Current on-screen state of every item (vector export). */
   snapshot(now: number): { item: MarkItem<T>; state: T; exiting: boolean }[] {
-    return this.live.map((l) => ({ item: l.item, state: this.attributes.lerp(l.from, l.to, this.progress(now, l.delay)), exiting: l.exiting }));
+    return this.live.map((l) => ({ item: l.item, state: this.stateAt(l, now), exiting: l.exiting }));
   }
 
   /**
@@ -157,18 +185,28 @@ export abstract class InstanceMark<T> {
     const next: LiveItem<T>[] = [];
     const nextByKey = new Map<string, LiveItem<T>>();
     const n = items.length;
+    const ring = morphSource();
+    const fromRing = ring && transition.duration > 0 ? this.attributes.fromRing : undefined;
+    const morphCtx = fromRing && this.attributes.morphContext ? this.attributes.morphContext(items, ring!) : undefined;
+    const slots = fromRing ? ring!.slots(items) : null;
+    // Curved paths are computed on the CPU each frame; very large marks take the straight (GPU) path.
+    const curve = n <= MAX_CURVED;
     for (let i = 0; i < n; i++) {
       const item = items[i];
       const prev = this.byKey.get(item.key);
-      const from = prev ? this.attributes.lerp(prev.from, prev.to, this.progress(now, prev.delay)) : (item.enter ?? item.value);
-      const l: LiveItem<T> = { item, from, to: item.value, delay: item.delay ?? (n > 1 ? i / (n - 1) : 0), exiting: false };
+      // After loading every item starts where the loader drew it (marks were hidden while loading).
+      const start = fromRing ? fromRing(item.value, ring!, item.seriesIndex, slots![i], morphCtx) : null;
+      const from = start ? start.from : prev ? this.stateAt(prev, now) : (item.enter ?? item.value);
+      // The hand-off follows the loader's order (e.g. left to right, or clockwise on radial charts).
+      const sweep = fromRing && this.attributes.center ? ring!.order(this.attributes.center(item.value)) : undefined;
+      const l: LiveItem<T> = { item, from, to: item.value, via: curve ? start?.via : undefined, delay: sweep ?? item.delay ?? (n > 1 ? i / (n - 1) : 0), exiting: false };
       next.push(l);
       nextByKey.set(item.key, l);
     }
     if (transition.duration > 0) {
       for (const prev of this.live) {
         if (nextByKey.has(prev.item.key) || prev.exiting) continue;
-        const cur = this.attributes.lerp(prev.from, prev.to, this.progress(now, prev.delay));
+        const cur = this.stateAt(prev, now);
         const l: LiveItem<T> = { item: prev.item, from: cur, to: prev.item.exit ?? this.attributes.faded(cur), delay: 0, exiting: true };
         next.push(l);
         nextByKey.set(prev.item.key, l);
@@ -178,6 +216,7 @@ export abstract class InstanceMark<T> {
     this.byKey = nextByKey;
     this.transition = transition;
     this.start = now;
+    this.curved = transition.duration > 0 && next.some((l) => l.via);
     this.dirtyBuffer = true;
   }
 
@@ -189,7 +228,8 @@ export abstract class InstanceMark<T> {
     this.instanceBuffer = this.device.createBuffer({ usage: 'vertex', byteLength: 1024 });
   }
 
-  private upload(): void {
+  /** Uploads every item's start and end state; with `now`, uploads each item's current state instead (curved paths). */
+  private upload(now?: number): void {
     const stride = this.attributes.floatsPerInstance;
     const bytes = this.live.length * stride * 4;
     if (this.cpu.byteLength < bytes) this.cpu = new ArrayBuffer(Math.ceil(bytes * 1.25));
@@ -197,7 +237,11 @@ export abstract class InstanceMark<T> {
     const u32 = new Uint32Array(this.cpu, 0, this.live.length * stride);
     for (let i = 0; i < this.live.length; i++) {
       const l = this.live[i];
-      this.attributes.write(f32, u32, i * stride, l.from, l.to, l.item, l.delay);
+      if (now === undefined) this.attributes.write(f32, u32, i * stride, l.from, l.to, l.item, l.delay);
+      else {
+        const s = this.stateAt(l, now);
+        this.attributes.write(f32, u32, i * stride, s, s, l.item, l.delay);
+      }
     }
     if (bytes > 0) this.instanceBuffer!.write(f32);
     this.dirtyBuffer = false;
@@ -206,6 +250,12 @@ export abstract class InstanceMark<T> {
   /** Drops exited items once their transition has completed. */
   private settle(now: number): void {
     if (this.isAnimating(now)) return;
+    if (this.curved) {
+      // Curved hand-off finished: back to plain start/end states (the shader shows `to`).
+      this.curved = false;
+      for (const l of this.live) l.via = undefined;
+      this.dirtyBuffer = true;
+    }
     if (this.live.some((l) => l.exiting)) {
       this.live = this.live.filter((l) => !l.exiting);
       this.byKey = new Map(this.live.map((l) => [l.item.key, l]));
@@ -215,14 +265,15 @@ export abstract class InstanceMark<T> {
 
   draw(pass: RenderPass, frame: FrameState): void {
     const direct = this.directCount >= 0;
-    if (!direct) this.settle(frame.now);
+    if (!direct && !frame.exporting) this.settle(frame.now);
     const instances = direct ? this.directCount : this.live.length;
     if (instances === 0) return;
     if (direct && !this.instanceBuffer) return; // lost device: host must re-fill
     this.ensureResources();
-    if (!direct && this.dirtyBuffer) this.upload();
+    if (!direct && this.curved) this.upload(frame.now);
+    else if (!direct && this.dirtyBuffer) this.upload();
     const u = this.uniforms!;
-    const t = this.transition.duration > 0 ? Math.min(1, Math.max(0, (frame.now - this.start) / this.transition.duration)) : 1;
+    const t = this.animT(frame.now);
     u.set('hl', frame.highlight);
     u.set('anim', [t, EASING_ID[this.transition.easing], this.transition.stagger, 0]);
     u.set('resolution', [frame.width, frame.height]);
@@ -252,7 +303,7 @@ export abstract class InstanceMark<T> {
       this.pickUniforms = this.device.createUniforms(this.pickPipeline.descriptor.uniforms);
     }
     const u = this.pickUniforms!;
-    const t = this.transition.duration > 0 ? Math.min(1, Math.max(0, (frame.now - this.start) / this.transition.duration)) : 1;
+    const t = this.animT(frame.now);
     u.set('hl', [-1, -1, 1, 0]);
     u.set('anim', [t, EASING_ID[this.transition.easing], this.transition.stagger, 1]);
     u.set('resolution', [frame.width, frame.height]);
@@ -260,6 +311,12 @@ export abstract class InstanceMark<T> {
     u.set('opacity', 1);
     this.setUniforms(u, frame);
     pass.draw({ pipeline: this.pickPipeline, uniforms: u, vertexBuffers: { quad: this.quadBuffer, instance: this.instanceBuffer }, vertexCount: this.vertexCount, instanceCount: instances });
+  }
+
+  /** Shader transition progress. Curved paths upload current states, so the shader shows them as-is. */
+  private animT(now: number): number {
+    if (this.curved || this.transition.duration <= 0) return 1;
+    return Math.min(1, Math.max(0, (now - this.start) / this.transition.duration));
   }
 
   /** Releases GPU resources. CPU state is kept so the mark can be redrawn on a new device. */

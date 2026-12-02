@@ -1,7 +1,8 @@
 import type { GpuBuffer, GpuDevice, GpuPipeline, GpuUniforms, PipelineDescriptor, RenderPass } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
-import { EASING_ID, ease, type TransitionOptions } from '../animation/easing';
+import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
 import type { FrameState } from './instance-mark';
+import { morphSource, scatter01, type MorphPathPlan } from './morph-source';
 import { nextId, num, paint, polyline } from '../svg/svg';
 
 /** A vertex of a path-like mark (line / area). */
@@ -28,11 +29,43 @@ interface Pos {
  * appear on the previous path (interpolated by x) so inserting data morphs
  * the shape instead of popping.
  */
+/** Longest path that leaves the loader with per-vertex timing and curves (see `PathState.morph`). */
+const MAX_MORPH_VERTICES = 5000;
+
 class PathState {
   points: PathPoint[] = [];
   from: Pos[] = [];
   start = 0;
   transition: TransitionOptions = { duration: 0, easing: 'linear', stagger: 0 };
+  /**
+   * After loading: how the path travels out of the loader. Every vertex starts where the loader drew
+   * it, on its own schedule (head first, or scattered), optionally bending through `via`, while the
+   * ink deepens from `alpha0`.
+   */
+  morph: MorphPathPlan | null = null;
+
+  /** Progress of vertex `i` (0..1, eased). */
+  vertexProgress(now: number, i: number): number {
+    const raw = this.rawProgress(now);
+    const m = this.morph;
+    if (!m) return ease(raw, EASING_ID[this.transition.easing]);
+    const n = Math.max(1, this.points.length - 1);
+    const delay = m.order === 'scatter' ? scatter01(i, n) : i / n;
+    return ease(localProgress(raw, delay, m.stagger), EASING_ID[m.easing]);
+  }
+
+  /** True while a post-loading glide runs (positions are then computed per vertex on the CPU). */
+  snaking(now: number): boolean {
+    return !!this.morph && this.isAnimating(now);
+  }
+
+  /** Opacity multiplier during the glide: the ink deepens over the first half. */
+  morphAlpha(now: number): number {
+    if (!this.morph || !this.isAnimating(now)) return 1;
+    const t = Math.min(1, this.rawProgress(now) / 0.5);
+    const a0 = this.morph.alpha0;
+    return a0 + (1 - a0) * t * t * (3 - 2 * t);
+  }
 
   progress(now: number): number {
     const d = this.transition.duration;
@@ -46,15 +79,28 @@ class PathState {
   }
 
   current(now: number): Pos[] {
-    const t = this.progress(now);
+    const m = this.morph && this.isAnimating(now) ? this.morph : null;
+    const shared = m ? 0 : this.progress(now);
+    const via = m?.via;
     return this.points.map((p, i) => {
+      const t = m ? this.vertexProgress(now, i) : shared;
       const f = this.from[i];
       const y0 = p.y0 ?? 0;
-      return { x: f.x + (p.x - f.x) * t, y: f.y + (p.y - f.y) * t, y0: f.y0 + (y0 - f.y0) * t };
+      const v = via?.[i];
+      if (!v) return { x: f.x + (p.x - f.x) * t, y: f.y + (p.y - f.y) * t, y0: f.y0 + (y0 - f.y0) * t };
+      // Quadratic curve from the loader through `via` to the data.
+      const a = 1 - t;
+      const b = 2 * a * t;
+      const c = t * t;
+      return { x: a * a * f.x + b * v.x + c * p.x, y: a * a * f.y + b * v.y + c * p.y, y0: a * a * f.y0 + b * v.y0 + c * y0 };
     });
   }
 
-  update(points: PathPoint[], transition: TransitionOptions, now: number, enter?: (p: PathPoint) => Pos): void {
+  isAnimating(now: number): boolean {
+    return this.transition.duration > 0 && now - this.start < this.transition.duration;
+  }
+
+  update(points: PathPoint[], transition: TransitionOptions, now: number, enter?: (p: PathPoint) => Pos, morphSeries?: number): void {
     const prevPoints = this.points;
     const prev = this.current(now);
     const byKey = new Map<string, Pos>();
@@ -76,15 +122,26 @@ class PathState {
       const t = b.x === a.x ? 0 : (x - a.x) / (b.x - a.x);
       return { x, y: a.y + (b.y - a.y) * t, y0: a.y0 + (b.y0 - a.y0) * t };
     };
-    this.from = points.map((p) => byKey.get(p.key) ?? along(p.x) ?? enter?.(p) ?? { x: p.x, y: p.y, y0: p.y0 ?? 0 });
+    // Loading → chart morph: the path starts where the loader drew its series (a ghost curve, a
+    // spinner arc, a comet's trail, a wave) and travels into the data. Marks were hidden while
+    // loading, so previous geometry is not on screen.
+    const ring = transition.duration > 0 && morphSeries !== undefined ? morphSource() : null;
+    this.morph = null;
+    if (ring) {
+      const plan = ring.path(
+        morphSeries!,
+        points.map((p) => ({ x: p.x, y: p.y, y0: p.y0 ?? p.y })),
+      );
+      this.from = plan.from;
+      // Long paths keep the loader's start but travel straight, interpolated on the GPU: per-vertex
+      // timing and curves are computed on the CPU every frame, which is too slow for them.
+      this.morph = points.length <= MAX_MORPH_VERTICES ? plan : null;
+    } else this.from = points.map((p) => byKey.get(p.key) ?? along(p.x) ?? enter?.(p) ?? { x: p.x, y: p.y, y0: p.y0 ?? 0 });
     this.points = points;
     this.transition = transition;
     this.start = now;
   }
 
-  isAnimating(now: number): boolean {
-    return this.transition.duration > 0 && now - this.start < this.transition.duration;
-  }
 }
 
 export interface LineStyle {
@@ -305,11 +362,13 @@ abstract class PathMarkBase {
   protected dirty = true;
   protected cpu = new Float32Array(0);
   clip: PathClip = { x0: -1e9, x1: 1e9, y0: -1e9, y1: 1e9 };
+  /** Series (`ResolvedSeries.index`) this path draws; lets it start on that series' spinner arc after loading. */
+  morphSeries?: number;
 
   constructor(protected device: GpuDevice) {}
 
   update(points: PathPoint[], transition: TransitionOptions, now: number, enter?: (p: PathPoint) => { x: number; y: number; y0: number }): void {
-    this.state.update(points, transition, now, enter);
+    this.state.update(points, transition, now, enter, this.morphSeries);
     this.dirty = true;
   }
 
@@ -434,9 +493,10 @@ export class LineMark extends PathMarkBase {
     super.releaseGpu();
   }
 
-  private upload(): void {
+  private upload(at?: { x: number; y: number }[]): void {
     const pts = this.state.points;
-    const from = this.state.from;
+    // While snaking, every vertex has its own progress: upload the positions themselves (from = to).
+    const from = at ?? this.state.from;
     // [pad, p0..pn-1, pad, pad]: instance i reads (prev, A, B, next) = rows i..i+3.
     const rows = pts.length + 3;
     if (this.cpu.length < rows * POINT_FLOATS) this.cpu = new Float32Array(Math.ceil(rows * 1.25) * POINT_FLOATS);
@@ -447,9 +507,11 @@ export class LineMark extends PathMarkBase {
       const p = pts[i];
       const o = (i + 1) * POINT_FLOATS;
       const defined = p.defined !== false && Number.isFinite(p.x) && Number.isFinite(p.y);
-      if (i > 0 && defined && pts[i - 1].defined !== false) dist += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
-      f[o] = p.x;
-      f[o + 1] = p.y;
+      const tx = at ? at[i].x : p.x;
+      const ty = at ? at[i].y : p.y;
+      if (i > 0 && defined && pts[i - 1].defined !== false) dist += Math.hypot(tx - (at ? at[i - 1].x : pts[i - 1].x), ty - (at ? at[i - 1].y : pts[i - 1].y));
+      f[o] = tx;
+      f[o + 1] = ty;
       f[o + 2] = from[i].x;
       f[o + 3] = from[i].y;
       f[o + 4] = dist;
@@ -463,12 +525,17 @@ export class LineMark extends PathMarkBase {
   draw(pass: RenderPass, frame: FrameState, fade = 1): void {
     if (this.state.points.length < 2) return;
     this.ensure();
-    if (this.dirty) this.upload();
+    const snaking = this.state.snaking(frame.now);
+    if (snaking) {
+      this.upload(this.state.current(frame.now));
+      this.dirty = true; // back to the shader path once the snake has landed
+    } else if (this.dirty) this.upload();
     const u = this.uniforms!;
-    u.set('anim', [this.state.progress(frame.now), 0, 0, 0]);
+    u.set('anim', [snaking ? 1 : this.state.progress(frame.now), 0, 0, 0]);
     u.set('resolution', [frame.width, frame.height]);
     u.set('dpr', frame.dpr);
-    u.set('opacity', this.style.opacity * fade);
+    // After loading, the ink deepens from the skeleton tint while the path glides into place.
+    u.set('opacity', this.style.opacity * fade * this.state.morphAlpha(frame.now));
     u.set('color', this.style.color);
     u.set('line', [this.style.width, 0, 0, 0]);
     u.set('dash', toVec4(this.style.dash));
@@ -595,9 +662,10 @@ export class AreaMark extends PathMarkBase {
     };
   }
 
-  private upload(): void {
+  private upload(at?: { x: number; y: number; y0: number }[]): void {
     const pts = this.state.points;
-    const from = this.state.from;
+    // While snaking, upload per-vertex positions (from = to).
+    const from = at ?? this.state.from;
     const n = pts.length * 2;
     if (this.cpu.length < n * 4) this.cpu = new Float32Array(Math.ceil(n * 1.25) * 4);
     const f = this.cpu;
@@ -607,12 +675,12 @@ export class AreaMark extends PathMarkBase {
       const p = pts[i];
       const ok = p.defined !== false && Number.isFinite(p.y) && Number.isFinite(p.y0 ?? 0);
       const o = i * 8;
-      f[o] = p.x;
-      f[o + 1] = p.y;
+      f[o] = at ? at[i].x : p.x;
+      f[o + 1] = at ? at[i].y : p.y;
       f[o + 2] = from[i].x;
       f[o + 3] = from[i].y;
-      f[o + 4] = p.x;
-      f[o + 5] = p.y0 ?? 0;
+      f[o + 4] = at ? at[i].x : p.x;
+      f[o + 5] = at ? at[i].y0 : (p.y0 ?? 0);
       f[o + 6] = from[i].x;
       f[o + 7] = from[i].y0;
       if (ok && runStart < 0) runStart = i;
@@ -629,12 +697,17 @@ export class AreaMark extends PathMarkBase {
   draw(pass: RenderPass, frame: FrameState, fade = 1): void {
     if (this.state.points.length < 2) return;
     this.ensure();
-    if (this.dirty) this.upload();
+    const snaking = this.state.snaking(frame.now);
+    if (snaking) {
+      this.upload(this.state.current(frame.now));
+      this.dirty = true;
+    } else if (this.dirty) this.upload();
     const u = this.uniforms!;
-    u.set('anim', [this.state.progress(frame.now), 0, 0, 0]);
+    u.set('anim', [snaking ? 1 : this.state.progress(frame.now), 0, 0, 0]);
     u.set('resolution', [frame.width, frame.height]);
     u.set('dpr', frame.dpr);
-    u.set('opacity', this.style.opacity * fade);
+    // After loading, the ink deepens from the skeleton tint while the path glides into place.
+    u.set('opacity', this.style.opacity * fade * this.state.morphAlpha(frame.now));
     u.set('color', this.style.color);
     u.set('color2', this.style.color2 ?? this.style.color);
     u.set('gradient', [this.style.gradientY?.[0] ?? 0, this.style.gradientY?.[1] ?? 1, 0, 0]);

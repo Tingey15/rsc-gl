@@ -70,6 +70,10 @@ export interface CommonChartProps {
   skipAnimation?: boolean;
   animation?: ChartOptions['animation'];
   loading?: boolean;
+  /** 'morph' (default): the loader turns into the chart; 'fade': replay the entrance; 'none': overlay only. */
+  loadingAnimation?: ChartOptions['loadingAnimation'];
+  /** What shows while loading: 'skeleton' (default), 'spinner', 'orbit' or 'wave'. */
+  loadingStyle?: ChartOptions['loadingStyle'];
   noDataText?: string;
   highlightedItem?: ItemIdentifier | null;
   onHighlightChange?: (item: ItemIdentifier | null) => void;
@@ -81,6 +85,12 @@ export interface CommonChartProps {
   axisHighlight?: ChartOptions['axisHighlight'];
   backgroundColor?: string;
   disableKeyboardNavigation?: boolean;
+  /** Shows a "Data table" button that toggles the chart's data table (the T key does the same). */
+  dataTableButton?: boolean;
+  /** Lets the S key play the focused series as tones. */
+  sonification?: boolean;
+  /** Rewrites the sentence announced for a focused item. */
+  describeItem?: ChartOptions['describeItem'];
   className?: string;
   style?: React.CSSProperties;
   onBackend?: (backend: string) => void;
@@ -113,6 +123,8 @@ export function commonOptions(p: CommonChartProps, defaults: { legend: boolean }
     onZoomChange: p.onZoomChange,
     animation: p.skipAnimation ? false : p.animation,
     loading: p.loading,
+    loadingAnimation: p.loadingAnimation,
+    loadingStyle: p.loadingStyle,
     noDataText: p.noDataText,
     highlightedItem: p.highlightedItem,
     onHighlightChange: p.onHighlightChange,
@@ -124,6 +136,9 @@ export function commonOptions(p: CommonChartProps, defaults: { legend: boolean }
     axisHighlight: p.axisHighlight,
     backgroundColor: p.backgroundColor,
     keyboardNavigation: !p.disableKeyboardNavigation,
+    dataTableButton: p.dataTableButton,
+    sonification: p.sonification,
+    describeItem: p.describeItem,
   };
 }
 

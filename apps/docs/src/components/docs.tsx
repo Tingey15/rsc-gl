@@ -67,7 +67,22 @@ export function Callout({ kind = 'info', children }: { kind?: 'info' | 'warning'
 
 /* ------------------------------------------------------------------ demo frame */
 
-export function Demo({ title, code, children, bg, defaultOpen = false }: { title?: string; code?: string; children: ReactNode; bg?: 'soft'; defaultOpen?: boolean }) {
+export function Demo({
+  title,
+  code,
+  children,
+  bg,
+  defaultOpen = false,
+  replayable = true,
+}: {
+  title?: string;
+  code?: string;
+  children: ReactNode;
+  bg?: 'soft';
+  defaultOpen?: boolean;
+  /** Show the Replay button. Off for heavy demos, where remounting regenerates data and stops runs. */
+  replayable?: boolean;
+}) {
   const [open, setOpen] = useState(defaultOpen);
   const [copied, setCopied] = useState(false);
   const [replay, setReplay] = useState(0);
@@ -80,7 +95,7 @@ export function Demo({ title, code, children, bg, defaultOpen = false }: { title
       </div>
       <div className="demo-toolbar">
         <span className="title">{title}</span>
-        <ReplayButton onReplay={() => setReplay((r) => r + 1)} />
+        {replayable && <ReplayButton onReplay={() => setReplay((r) => r + 1)} />}
         {code && (
           <>
             <button className="btn" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
@@ -119,8 +134,8 @@ export function ReplayButton({ onReplay }: { onReplay: () => void }) {
 /** Demo source files share data helpers; show them as standalone examples. */
 function stripDemoWrapper(code: string): string {
   return code
-    .replace(/import \{ useDemoScheme \} from '[^']+';\n/g, '')
-    .replace(/const scheme = useDemoScheme\(\);\n\s*/g, '')
+    .replace(/import \{ useDemoScheme \} from '[^']+';\r?\n/g, '')
+    .replace(/const scheme = useDemoScheme\(\);\r?\n\s*/g, '')
     .replace(/\s*colorScheme=\{scheme\}/g, '')
     .replace(/colorScheme: scheme,?\s*/g, '')
     .trim();
@@ -135,9 +150,16 @@ export interface PropRow {
   description: ReactNode;
 }
 
+/** Renders `backtick` spans in a plain string as inline code; other nodes pass through. */
+export function inline(text: ReactNode): ReactNode {
+  if (typeof text !== 'string' || !text.includes('`')) return text;
+  return text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+}
+
 export function PropsTable({ rows }: { rows: PropRow[] }) {
   return (
-    <table className="props">
+    // Scrolls sideways on narrow screens, so it takes focus for keyboard scrolling.
+    <table className="props" tabIndex={0} aria-label="Props">
       <thead>
         <tr>
           <th style={{ width: '20%' }}>Name</th>
@@ -156,7 +178,7 @@ export function PropsTable({ rows }: { rows: PropRow[] }) {
               <code>{r.type}</code>
             </td>
             <td>{r.default ? <code>{r.default}</code> : '–'}</td>
-            <td>{r.description}</td>
+            <td>{inline(r.description)}</td>
           </tr>
         ))}
       </tbody>

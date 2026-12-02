@@ -13,6 +13,7 @@ import { GeomRenderer, type GeomHit, type GeomLabel, type GeomOutput } from './g
 import { toNumber } from './normalize';
 import type { LayoutContext, LegendEntry, NormalizeContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { minOf, maxOf } from '../data/extent';
+import { hierarchyItemText, hierarchySummary, listText, percentText, plural, shownPoints, summarizeEach, valueText } from '../a11y/describe';
 
 const rect = (x: number, y: number, width: number, height: number, color: RGBA, radius = 0): RectAttrs => ({ x, y, width, height, color, radius, corners: 15 });
 
@@ -133,6 +134,27 @@ export const funnelSeries: SeriesDefinition<FunnelSeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => formatSeriesValue(s, p.y, f, 'tooltip', p.index),
+  describeItem(s, p, f) {
+    const pts = s.points.filter((q) => !hiddenOf(q) && (q.y ?? 0) > 0);
+    const i = pts.indexOf(p);
+    const first = pts[0]?.y ?? 0;
+    const prev = i > 0 ? pts[i - 1] : undefined;
+    const stage = i >= 0 ? `stage ${i + 1}, ` : '';
+    const rel = i > 0 ? `, ${percentText(p.y ?? 0, first, f)} of ${pts[0].label}${i > 1 ? `, ${percentText(p.y ?? 0, prev?.y ?? 0, f)} of ${prev?.label}` : ''}` : '';
+    return `${p.label ?? String(p.x)}, ${stage}${valueText(s, p.y, f, p.index)}${rel}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const pts = s.points.filter((q) => !hiddenOf(q) && (q.y ?? 0) > 0);
+      if (!pts.length) return 'No stages.';
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      // The step that keeps the smallest share of the stage before it.
+      let drop = 1;
+      for (let i = 2; i < pts.length; i++) if ((pts[i].y ?? 0) / (pts[i - 1].y || 1) < (pts[drop].y ?? 0) / (pts[drop - 1].y || 1)) drop = i;
+      const biggest = pts.length > 2 ? ` Biggest drop: ${pts[drop - 1].label} to ${pts[drop].label}, ${percentText(pts[drop].y ?? 0, pts[drop - 1].y ?? 0, f)} continue.` : '';
+      return `${plural(pts.length, 'stage')} from ${first.label} (${valueText(s, first.y, f)}) to ${last.label} (${valueText(s, last.y, f)}), ${percentText(last.y ?? 0, first.y ?? 0, f)} overall.${biggest}`;
+    }),
   createRenderer: (d) => new FunnelRenderer(d),
 };
 
@@ -172,6 +194,8 @@ class TreemapRenderer extends GeomRenderer {
           // Group header band.
           const value = rect(x, y, w, h, withAlpha(base, 0.18), 4);
           rects.push({ key: `g|${path}`, seriesIndex: -1, dataIndex: -1, value, enter: { ...value, width: 0, height: 0, x: x + w / 2, y: y + h / 2 } });
+          const gp = leafIndex.get(path);
+          if (gp) hits.push({ kind: 'anchor', key: `g|${path}`, series: s, dataIndex: gp.index, anchor: { x: x + Math.min(w / 2, 24), y } });
           if (o.showLabels !== false && w > 40) labels.push({ text: n.data.name, x: x + 6, y: y + 9, align: 'left', font: '700 11px', maxWidth: w - 10 });
           return;
         }
@@ -220,6 +244,8 @@ export const treemapSeries: SeriesDefinition<TreemapSeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem: (s, p, f) => hierarchyItemText(s, p, f),
+  summarize: (series, f) => summarizeEach(series, (s) => hierarchySummary(s, f)),
   createRenderer: (d) => new TreemapRenderer(d),
 };
 
@@ -339,6 +365,27 @@ export const sankeySeries: SeriesDefinition<SankeySeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem(s, p, f) {
+    const nameOf = (id: unknown) => s.points.find((q) => q.datum?.__kind === 'node' && q.key === id)?.label ?? String(id);
+    if (p.datum?.__kind === 'link') return `From ${nameOf(p.datum.source)} to ${nameOf(p.datum.target)}, ${valueText(s, p.y, f, p.index)}`;
+    const links = s.points.filter((q) => q.datum?.__kind === 'link' && !hiddenOf(q));
+    const into = links.filter((q) => q.datum!.target === p.key);
+    const out = links.filter((q) => q.datum!.source === p.key);
+    const sum = (l: SeriesPoint[]) => l.reduce((a, q) => a + (q.y ?? 0), 0);
+    const parts = [];
+    if (into.length) parts.push(`${valueText(s, sum(into), f)} in from ${listText(into.map((q) => nameOf(q.datum!.source)))}`);
+    if (out.length) parts.push(`${valueText(s, sum(out), f)} out to ${listText(out.map((q) => nameOf(q.datum!.target)))}`);
+    return `${p.label ?? p.key}: ${parts.join('; ') || 'no flows'}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const nodes = s.points.filter((q) => q.datum?.__kind === 'node');
+      const links = s.points.filter((q) => q.datum?.__kind === 'link' && !hiddenOf(q));
+      const top = links.reduce<SeriesPoint | null>((a, p) => (!a || (p.y ?? 0) > (a.y ?? 0) ? p : a), null);
+      const sources = nodes.filter((n) => !links.some((l) => l.datum!.target === n.key) && links.some((l) => l.datum!.source === n.key));
+      const sinks = nodes.filter((n) => !links.some((l) => l.datum!.source === n.key) && links.some((l) => l.datum!.target === n.key));
+      return `${plural(nodes.length, 'node')} and ${plural(links.length, 'flow')}, from ${listText(sources.map((n) => n.label ?? n.key))} to ${listText(sinks.map((n) => n.label ?? n.key))}.${top ? ` Largest flow: ${sankeySeries.describeItem!(s, top, f)}.` : ''}`;
+    }),
   createRenderer: (d) => new SankeyRenderer(d),
 };
 
@@ -612,6 +659,20 @@ export const vennSeries: SeriesDefinition<VennSeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem(s, p, f) {
+    const sets = (p.datum?.sets as string[] | undefined) ?? [];
+    if (p.datum?.__single) return `${p.label ?? p.key}: ${valueText(s, p.y, f, p.index)}`;
+    const nameOf = (id: string) => s.points.find((q) => q.datum?.__single && q.key === id)?.label ?? id;
+    const both = listText(sets.map(nameOf));
+    return `${p.datum?.__label != null ? `${String(p.datum.__label)}, ` : ''}${sets.length > 2 ? 'all of ' : ''}${both}: ${valueText(s, p.y, f, p.index)}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const singles = shownPoints(s).filter((p) => p.datum?.__single);
+      const overlaps = s.points.filter((p) => !p.datum?.__single);
+      const big = singles.reduce<SeriesPoint | null>((a, p) => (!a || (p.y ?? 0) > (a.y ?? 0) ? p : a), null);
+      return `${plural(singles.length, 'set')} (${listText(singles.map((p) => p.label ?? p.key))}) and ${plural(overlaps.length, 'overlap')}.${big ? ` Largest set: ${big.label}, ${valueText(s, big.y, f)}.` : ''}`;
+    }),
   createRenderer: (d) => new VennRenderer(d),
 };
 
@@ -834,5 +895,20 @@ export const bulletSeries: SeriesDefinition<BulletSeriesOptions> = {
     const t = toNumber(p.datum?.[s.options.targetField ?? 'target']);
     return `${f.number(p.y ?? 0, s.options.numberFormat)}${t !== null ? ` (target ${f.number(t, s.options.numberFormat)})` : ''}`;
   },
+  describeItem(s, p, f) {
+    const t = toNumber(p.datum?.[s.options.targetField ?? 'target']);
+    const n = (v: number) => f.number(v, s.options.numberFormat);
+    const v = p.y ?? 0;
+    const vs = t === null ? '' : v >= t ? `, meets target ${n(t)} (${n(v - t)} above)` : `, below target ${n(t)} by ${n(t - v)} (${percentText(v, t, f)} of target)`;
+    return `${p.label ?? String(p.x)}: ${n(v)}${vs}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const tf = s.options.targetField ?? 'target';
+      const withTarget = s.points.filter((p) => toNumber(p.datum?.[tf]) !== null);
+      const met = withTarget.filter((p) => (p.y ?? 0) >= (toNumber(p.datum?.[tf]) ?? 0));
+      const miss = withTarget.filter((p) => !met.includes(p));
+      return `${plural(s.points.length, 'measure')}${withTarget.length ? `; ${met.length} of ${withTarget.length} meet their target${miss.length ? ` (below: ${listText(miss.map((p) => p.label ?? String(p.x)))})` : ''}` : ''}.`;
+    }),
   createRenderer: (d) => new BulletRenderer(d),
 };

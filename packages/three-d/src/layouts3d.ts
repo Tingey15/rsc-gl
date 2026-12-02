@@ -52,6 +52,8 @@ export interface Ribbon3DOptions {
   variant?: 'ribbon' | 'wall';
   /** Band width as a fraction of the row spacing. Default 0.55. */
   width?: number;
+  /** Brightness of the line along each top edge (1 = the series color, as a 2D line). Default 0.7. */
+  edgeShade?: number;
 }
 
 export interface Globe3DOptions {
@@ -87,7 +89,15 @@ export interface Histogram3DOptions {
   points: { x: number; z: number }[];
   /** Bins per axis. Default 16. */
   bins?: number | [number, number];
+  /** Explicit bin edges per axis (e.g. `binValues2D`'s `xEdges` / `yEdges`, to share bins with a 2D histogram). Overrides `bins`. */
+  edges?: { x: ArrayLike<number>; z: ArrayLike<number> };
   sequentialScheme?: string;
+  /** Part of the color scheme used, low to high count. Default [0.12, 1]. */
+  colorRange?: [number, number];
+  /** Column footprint as a fraction of its cell. Default 0.9. */
+  barSize?: number;
+  /** Run the z axis from back (high) to front (low), as a 2D y axis seen from above. Default false. */
+  reverseZ?: boolean;
 }
 
 export interface Funnel3DOptions {
@@ -123,6 +133,8 @@ export interface Map3DOptions {
   sequentialScheme?: string;
   /** Max extrusion height. Default 0.24. */
   maxHeight?: number;
+  /** Part of the color scheme used, low to high value. Default [0.1, 1]. */
+  colorRange?: [number, number];
 }
 
 export interface Trajectory3DOptions {
@@ -281,7 +293,8 @@ function ribbons(o: Ribbon3DOptions, env: Env): Parts3D {
     : createScale({ type: 'point', domain: o.x.map(String), range: [-SIZE_X / 2, SIZE_X / 2] });
   const z = createScale({ type: 'band', domain: o.series.map((s) => s.label), range: [-SIZE_Z / 2, SIZE_Z / 2], paddingInner: 0, paddingOuter: 0 });
   const all = o.series.flatMap((s) => s.data);
-  const y = createScale({ type: 'linear', domain: [Math.min(0, minOf(all)), maxOf(all)], range: [0, SIZE_Y] });
+  const yAxis = (o as { yAxis?: { min?: number; max?: number } }).yAxis;
+  const y = createScale({ type: 'linear', domain: [Math.min(0, minOf(all)), maxOf(all)], range: [0, SIZE_Y], min: yAxis?.min, max: yAxis?.max });
   const meshes: MeshPart[] = [];
   const items: HoverItem[] = [];
   const segs: number[] = [];
@@ -295,7 +308,8 @@ function ribbons(o: Ribbon3DOptions, env: Env): Parts3D {
     else ribbon(m, pts, z.bandwidth() * (o.width ?? 0.55));
     meshes.push({ key: `ribbon|${s.label}`, seriesIndex: si, dataIndex: 0, ...m.build(), color: c, enter: 'floor', delay: si / Math.max(1, o.series.length - 1) });
     // Crisp edge line along the top.
-    const edge = packColor([Math.min(1, c[0] * 0.7), Math.min(1, c[1] * 0.7), Math.min(1, c[2] * 0.7), 1]);
+    const k = o.edgeShade ?? 0.7;
+    const edge = packColor([Math.min(1, c[0] * k), Math.min(1, c[1] * k), Math.min(1, c[2] * k), 1]);
     for (let i = 0; i < pts.length - 1; i++) {
       segs.push(pts[i][0], pts[i][1] + 0.002, pts[i][2], pts[i + 1][0], pts[i + 1][1] + 0.002, pts[i + 1][2]);
       cols.push(edge);
@@ -512,38 +526,66 @@ function vectorField(o: VectorField3DOptions, env: Env): Parts3D {
 }
 
 function histogram(o: Histogram3DOptions, env: Env): Parts3D {
-  const [bx, bz] = Array.isArray(o.bins) ? o.bins : [o.bins ?? 16, o.bins ?? 16];
+  const [nbx, nbz] = Array.isArray(o.bins) ? o.bins : [o.bins ?? 16, o.bins ?? 16];
   const xs = o.points.map((p) => p.x);
   const zs = o.points.map((p) => p.z);
-  const x0 = minOf(xs);
-  const x1 = maxOf(xs);
-  const z0 = minOf(zs);
-  const z1 = maxOf(zs);
+  // Bin edges: explicit, or evenly spaced over the data extent.
+  const even = (lo: number, hi: number, n: number) => {
+    // All values equal: widen the range, or every column would have zero width.
+    if (hi === lo) [lo, hi] = [lo - 0.5, hi + 0.5];
+    return Array.from({ length: n + 1 }, (_, i) => lo + ((hi - lo) * i) / n);
+  };
+  // Explicit edges need at least two per axis (one bin); otherwise fall back to even bins.
+  const useEdges = !!o.edges && o.edges.x.length >= 2 && o.edges.z.length >= 2;
+  const ex = useEdges ? Array.from(o.edges!.x) : even(minOf(xs), maxOf(xs), nbx);
+  const ez = useEdges ? Array.from(o.edges!.z) : even(minOf(zs), maxOf(zs), nbz);
+  const bx = Math.max(1, ex.length - 1);
+  const bz = Math.max(1, ez.length - 1);
+  const x0 = ex[0];
+  const x1 = ex[bx];
+  const z0 = ez[0];
+  const z1 = ez[bz];
+  // Last bin includes its upper edge; values outside the edges are left out.
+  const find = (e: number[], n: number, v: number) => {
+    if (!(v >= e[0] && v <= e[n])) return -1;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (e[mid] <= v) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
   const counts = new Array(bx * bz).fill(0);
   for (const p of o.points) {
-    const i = Math.min(bx - 1, Math.floor(((p.x - x0) / (x1 - x0 || 1)) * bx));
-    const j = Math.min(bz - 1, Math.floor(((p.z - z0) / (z1 - z0 || 1)) * bz));
-    counts[j * bx + i]++;
+    const i = find(ex, bx, p.x);
+    const j = find(ez, bz, p.z);
+    if (i >= 0 && j >= 0) counts[j * bx + i]++;
   }
   const cmax = Math.max(1, maxOf(counts));
   const x = createScale({ type: 'linear', domain: [x0, x1], range: [-SIZE_X / 2, SIZE_X / 2], domainLimit: 'strict' });
-  const z = createScale({ type: 'linear', domain: [z0, z1], range: [-SIZE_Z / 2, SIZE_Z / 2], domainLimit: 'strict' });
+  const zRange: [number, number] = o.reverseZ ? [SIZE_Z / 2, -SIZE_Z / 2] : [-SIZE_Z / 2, SIZE_Z / 2];
+  const z = createScale({ type: 'linear', domain: [z0, z1], range: zRange, domainLimit: 'strict' });
   const y = createScale({ type: 'linear', domain: [0, cmax], range: [0, SIZE_Y] });
   const seq = getInterpolator(o.sequentialScheme ?? 'plasma') ?? getInterpolator('viridis')!;
-  const cw = SIZE_X / bx;
-  const cd = SIZE_Z / bz;
+  const [c0, c1] = o.colorRange ?? [0.12, 1];
+  const frac = o.barSize ?? 0.9;
   const boxes: MarkItem<BoxAttrs>[] = [];
   const items: HoverItem[] = [];
   for (let j = 0; j < bz; j++)
     for (let i = 0; i < bx; i++) {
       const n = counts[j * bx + i];
       if (!n) continue;
-      const col = rgba(seq(0.12 + 0.88 * (n / cmax)), env.scheme);
-      const value: BoxAttrs = { x: -SIZE_X / 2 + (i + 0.5) * cw, z: -SIZE_Z / 2 + (j + 0.5) * cd, y0: 0, height: y.map(n), width: cw * 0.9, depth: cd * 0.9, color: col };
+      const col = rgba(seq(c0 + (c1 - c0) * (n / cmax)), env.scheme);
+      const xa = x.map(ex[i]);
+      const xb = x.map(ex[i + 1]);
+      const za = z.map(ez[j]);
+      const zb = z.map(ez[j + 1]);
+      const value: BoxAttrs = { x: (xa + xb) / 2, z: (za + zb) / 2, y0: 0, height: y.map(n), width: Math.abs(xb - xa) * frac, depth: Math.abs(zb - za) * frac, color: col };
       const k = j * bx + i;
       boxes.push({ key: `b${k}`, seriesIndex: 0, dataIndex: k, value, enter: { ...value, height: 0 }, delay: (i + j) / (bx + bz - 2 || 1) });
-      const lo = (a: number, b: number, t: number) => a + (b - a) * t;
-      items.push({ key: `b${k}`, pos: [value.x, value.height, value.z], info: { seriesIndex: 0, dataIndex: k, label: 'Bin', color: rgbaToCss(col), rows: [{ label: 'x', value: `${env.fv(lo(x0, x1, i / bx))} – ${env.fv(lo(x0, x1, (i + 1) / bx))}` }, { label: 'z', value: `${env.fv(lo(z0, z1, j / bz))} – ${env.fv(lo(z0, z1, (j + 1) / bz))}` }, { label: 'Count', value: String(n) }] } });
+      items.push({ key: `b${k}`, pos: [value.x, value.height, value.z], info: { seriesIndex: 0, dataIndex: k, label: 'Bin', color: rgbaToCss(col), rows: [{ label: 'x', value: `${env.fv(ex[i])} – ${env.fv(ex[i + 1])}` }, { label: 'z', value: `${env.fv(ez[j])} – ${env.fv(ez[j + 1])}` }, { label: 'Count', value: String(n) }] } });
     }
   return { frame: 'box', scales: { x, y, z }, boxes, items };
 }
@@ -668,7 +710,8 @@ function prismMap(o: Map3DOptions, env: Env): Parts3D {
     }
     if (!m.vertexCount) return;
     const name = String(f.properties?.[key] ?? f.id ?? `#${i}`);
-    const col = has ? rgba(seq(0.1 + 0.9 * tnorm), env.scheme) : none;
+    const [c0, c1] = o.colorRange ?? [0.1, 1];
+    const col = has ? rgba(seq(c0 + (c1 - c0) * tnorm), env.scheme) : none;
     meshes.push({ key: `geo|${name}`, seriesIndex: 0, dataIndex: i, ...m.build(), color: col, enter: 'floor', delay: cn ? (cx / cn + SIZE_X / 2) / SIZE_X : 0 });
     if (has) items.push({ key: `geo|${name}`, pos: [cx / (cn || 1), base + h, cz / (cn || 1)], info: { seriesIndex: 0, dataIndex: i, label: name, color: rgbaToCss(col), rows: [{ label: 'Value', value: env.fv(v) }] } });
   });

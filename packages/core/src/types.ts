@@ -616,9 +616,33 @@ export interface ChartOptions {
   highlightScope?: HighlightScopeOptions;
   axisHighlight?: { x?: 'none' | 'line' | 'band'; y?: 'none' | 'line' | 'band' };
   loading?: boolean;
+  /**
+   * How the chart goes from loading to data. 'morph' (default): every mark starts where the loader
+   * drew it and travels to its place. 'fade': the normal entrance plays. 'none': marks stay visible
+   * under a loading overlay. Reduced motion uses 'fade'.
+   */
+  loadingAnimation?: 'morph' | 'fade' | 'none';
+  /**
+   * What shows while loading. 'skeleton' (default): a shimmering ghost of the chart. 'spinner':
+   * colored arcs, one per series. 'orbit': comets circling the center. 'wave': one flowing wave per
+   * series. Each hands over to every chart type with its own motion.
+   */
+  loadingStyle?: 'skeleton' | 'spinner' | 'orbit' | 'wave';
   noDataText?: string;
   loadingText?: string;
   keyboardNavigation?: boolean;
+  /**
+   * Shows a "Data table" button over the plot that toggles the chart's data table
+   * (the `T` key does the same). The table is always available to screen readers.
+   */
+  dataTableButton?: boolean;
+  /** Lets the `S` key play the focused series as tones (Web Audio). Off by default. */
+  sonification?: boolean;
+  /**
+   * Rewrites the sentence announced when keyboard focus lands on an item (localization,
+   * domain wording). `text` is the built-in sentence for the series type.
+   */
+  describeItem?: (item: ItemIdentifier & { datum?: Datum; value?: number | null }, text: string) => string;
   onItemClick?: (item: ItemIdentifier & { datum?: Datum; value?: number | null; markIndex?: number }, event: PointerEvent) => void;
   onItemContextMenu?: (item: ItemIdentifier & { datum?: Datum; markIndex?: number }, event: MouseEvent) => void;
   /** Pointer enters (item) or leaves (null) a mark. */

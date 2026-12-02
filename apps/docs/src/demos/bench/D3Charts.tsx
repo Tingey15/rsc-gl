@@ -220,7 +220,7 @@ function D3Chart({ scenario, data, renderer, height, colorScheme, onReady }: D3C
         };
         return;
       }
-      // Line (also the live and dashboard scenarios): one series, so hover marks the point without dimming (as in the other two).
+      // Line (also the live, dashboard and grid scenarios): one series, so hover marks the point without dimming (as in the other two).
       highlight = null;
       const line = d3
         .line<number>()

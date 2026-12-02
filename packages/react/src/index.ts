@@ -5,6 +5,37 @@ export { useChartLayout, useDrawingArea, useXScale, useYScale, useSeries, useLeg
 export { Trellis, type TrellisProps } from './props/trellis';
 export { WorkerChart, type WorkerChartProps } from './WorkerChart';
 export { renderToSVGString, hydrateChart, startChartWorker } from '@rsc-gl/core';
+// Histogram binning helpers (the engine caches results per data array).
+export { binValues2D, type Histogram2DSeriesOptions, type Histogram2DDatum, type Histogram2DBins } from '@rsc-gl/core';
+export {
+  histogramBins,
+  binValues,
+  type HistogramSeriesOptions,
+  type HistogramBinMethod,
+  type HistogramBins,
+  type HistogramDatum,
+  type HistogramNormalize,
+} from '@rsc-gl/core';
+// Dashboard export: compose many charts into one SVG / PNG / paginated print.
+export {
+  exportSvg,
+  exportPng,
+  collectExportNodes,
+  downloadBlob,
+  printSvg,
+  pageBreaks,
+  rasterizeSvg,
+  maxRasterScale,
+  type ExportNode,
+  type ExportableChart,
+  type ExportProgress,
+  type ExportSvgOptions,
+  type ExportSvgResult,
+  type PageBlock,
+  type RasterizeResult,
+  type EmbeddedFont,
+  type FontSource,
+} from '@rsc-gl/core';
 
 // Props-driven charts.
 export {
@@ -33,6 +64,8 @@ export {
   GanttChart,
   WaterfallChart,
   BoxplotChart,
+  HistogramChart,
+  Histogram2DChart,
   FunnelChart,
   TreemapChart,
   SankeyChart,
@@ -45,6 +78,7 @@ export {
   MapChart,
   MorphChart,
   RadialLineChart,
+  type HistogramChartProps,
 } from './props/more-charts';
 export { autoPlugins } from './GLChart';
 export {
@@ -88,6 +122,7 @@ export {
   MetricRange,
   Bullet,
   Venn,
+  Histogram,
   AxisAnnotation,
   AxisThumbnail,
   AxisGroup,
@@ -123,6 +158,7 @@ export {
   type MetricRangeProps,
   type BulletProps,
   type VennProps,
+  type HistogramProps,
   type BarProps,
   type LineProps,
   type AreaProps,

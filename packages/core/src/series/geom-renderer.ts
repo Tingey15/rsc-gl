@@ -8,6 +8,7 @@ import { PointMark, type PointAttrs } from '../marks/point-mark';
 import { RectMark, type RectAttrs, type RectStyle } from '../marks/rect-mark';
 import type { TooltipItem } from '../types';
 import type { HitResult, LayoutContext, ResolvedSeries, SeriesRenderer } from './types';
+import { indexBy } from './lookup';
 
 export interface GeomLabel {
   text: string;
@@ -28,12 +29,16 @@ export type GeomHit =
   | { kind: 'rect'; key: string; series: ResolvedSeries; dataIndex: number; anchor: { x: number; y: number } }
   | { kind: 'mesh'; key: string; series: ResolvedSeries; dataIndex: number; anchor: { x: number; y: number } }
   | { kind: 'arc'; key: string; series: ResolvedSeries; dataIndex: number; anchor: { x: number; y: number } }
-  | { kind: 'circle'; key: string; series: ResolvedSeries; dataIndex: number; anchor: { x: number; y: number }; cx: number; cy: number; r: number };
+  | { kind: 'circle'; key: string; series: ResolvedSeries; dataIndex: number; anchor: { x: number; y: number }; cx: number; cy: number; r: number }
+  /** Keyboard focus target only (an item without its own shape, e.g. a group or the reverse half of a two-way flow); never hit by the pointer. */
+  | { kind: 'anchor'; key: string; series: ResolvedSeries; dataIndex: number; anchor: { x: number; y: number } };
 
 export interface GeomLine {
   key: string;
   points: PathPoint[];
   style: LineStyle;
+  /** Series the line belongs to (chrome such as grid lines has none); used by the loading morph. */
+  seriesIndex?: number;
 }
 
 export interface GeomOutput {
@@ -105,6 +110,7 @@ export abstract class GeomRenderer implements SeriesRenderer {
         this.lines.set(l.key, m);
       }
       m.style = l.style;
+      m.morphSeries = l.seriesIndex;
       m.update(l.points, t, ctx.now, (p) => ({ x: p.x, y: l.points[0]?.y ?? p.y, y0: 0 }));
     }
     for (const [k, m] of this.lines) {
@@ -166,7 +172,7 @@ export abstract class GeomRenderer implements SeriesRenderer {
     let best: HitResult | null = null;
     // Last hit wins (drawn on top).
     for (const h of this.hits) {
-      if (h.series.options.excludeFromInteraction) continue;
+      if (h.series.options.excludeFromInteraction || h.kind === 'anchor') continue;
       let inside = false;
       let distance = 0;
       if (h.kind === 'rect') {
@@ -200,7 +206,7 @@ export abstract class GeomRenderer implements SeriesRenderer {
   }
 
   itemAnchor(seriesId: string, dataIndex: number): { x: number; y: number } | null {
-    return this.hits.find((h) => h.series.id === seriesId && h.dataIndex === dataIndex)?.anchor ?? null;
+    return indexBy(this.hits, (h) => `${h.series.id}|${h.dataIndex}`).get(`${seriesId}|${dataIndex}`)?.anchor ?? null;
   }
 
   isAnimating(now: number): boolean {

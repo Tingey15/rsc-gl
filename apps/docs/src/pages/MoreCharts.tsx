@@ -33,7 +33,7 @@ import ZoomMarqueeDemo from '../demos/more/ZoomMarqueeDemo';
 import ZoomMarqueeSrc from '../demos/more/ZoomMarqueeDemo.tsx?raw';
 import AnnotationsDemo from '../demos/more/AnnotationsDemo';
 import AnnotationsSrc from '../demos/more/AnnotationsDemo.tsx?raw';
-import { Demo, H2, Page, PropsTable, type PropRow } from '../components/docs';
+import { Demo, H2, Page, PropsTable, inline, type PropRow } from '../components/docs';
 
 export function chartPage(title: string, lede: ReactNode, demos: { title: string; code: string; C: ComponentType; text?: ReactNode }[], rows?: PropRow[]) {
   return function ChartPage() {
@@ -42,7 +42,7 @@ export function chartPage(title: string, lede: ReactNode, demos: { title: string
         {demos.map((d) => (
           <section key={d.title}>
             <H2>{d.title.replace(/Demo\.tsx$/, '').replace(/([a-z])([A-Z])/g, '$1 $2')}</H2>
-            {d.text && <p>{d.text}</p>}
+            {d.text && <p>{inline(d.text)}</p>}
             <Demo title={d.title} code={d.code}>
               <d.C />
             </Demo>

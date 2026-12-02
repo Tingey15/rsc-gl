@@ -13,6 +13,7 @@ import { GeomRenderer, type GeomHit, type GeomLabel, type GeomLine, type GeomOut
 import { toNumber, toResolvedSeries } from './normalize';
 import type { LayoutContext, LegendEntry, NormalizeContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { maxOf } from '../data/extent';
+import { hierarchyItemText, hierarchySummary, listText, percentText, plural, shareSummary, shownPoints, summarizeEach, valueText } from '../a11y/describe';
 
 const TAU = Math.PI * 2;
 const polar = (cx: number, cy: number, r: number, a: number) => ({ x: cx + Math.sin(a) * r, y: cy - Math.cos(a) * r });
@@ -97,7 +98,12 @@ class RadarRenderer extends GeomRenderer {
         }
         meshes.push({ key: `${s.id}|fill`, seriesIndex: s.index, dataIndex: -1, triangles: tri, color: withAlpha(s.color, 0.22), enter });
       }
-      lines.push({ key: `${s.id}|line`, points: [...ring, ring[0]].map((q, i) => ({ key: `r${i}`, x: q.x, y: q.y })), style: { color: s.color, width: 2, dash: [], alternateDash: [], opacity: 1 } });
+      lines.push({
+        key: `${s.id}|line`,
+        seriesIndex: s.index,
+        points: [...ring, ring[0]].map((q, i) => ({ key: `r${i}`, x: q.x, y: q.y })),
+        style: { color: s.color, width: 2, dash: [], alternateDash: [], opacity: 1 },
+      });
       ring.forEach((q, i) => {
         if (!q.p) return;
         const key = `${s.id}|${q.p.key}`;
@@ -130,6 +136,18 @@ export const radarSeries: SeriesDefinition<RadarSeriesOptions> = {
     return toResolvedSeries(o, [{ id: o.id ?? `radar-${ctx.nextIndex()}`, label: o.label ?? 'Series', points }], ctx, 'area');
   },
   formatValue: (s, p, f) => `${p.x}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem: (s, p, f) => {
+    const max = typeof s.options.max === 'number' ? s.options.max : s.options.max && typeof s.options.max === 'object' ? s.options.max[String(p.x)] : undefined;
+    return `${s.label}, ${String(p.x)}: ${valueText(s, p.y, f, p.index)}${max !== undefined ? ` of ${valueText(s, max, f)}` : ''}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const pts = shownPoints(s);
+      if (!pts.length) return `${s.label}: no values.`;
+      const hi = pts.reduce((a, p) => ((p.y as number) > (a.y as number) ? p : a));
+      const lo = pts.reduce((a, p) => ((p.y as number) < (a.y as number) ? p : a));
+      return `${s.label}: strongest ${String(hi.x)} (${valueText(s, hi.y, f)}), weakest ${String(lo.x)} (${valueText(s, lo.y, f)}).`;
+    }),
   createRenderer: (d) => new RadarRenderer(d),
 };
 
@@ -209,6 +227,8 @@ export const sunburstSeries: SeriesDefinition<SunburstSeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => `${p.x}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem: (s, p, f) => hierarchyItemText(s, p, f),
+  summarize: (series, f) => summarizeEach(series, (s) => hierarchySummary(s, f)),
   createRenderer: (d) => new SunburstRenderer(d),
 };
 
@@ -278,10 +298,18 @@ class ChordRenderer extends GeomRenderer {
           tri[i * 2 + 1] = ring[v * 2 + 1];
         });
         const srcGroup = groups[ch.source.index];
-        const p = s.points.find((q) => q.datum?.__kind === 'ribbon' && q.datum.i === ch.source.index && q.datum.j === ch.target.index) ?? srcGroup;
+        const ribbonOf = (i: number, j: number) => s.points.find((q) => q.datum?.__kind === 'ribbon' && q.datum.i === i && q.datum.j === j);
+        const p = ribbonOf(ch.source.index, ch.target.index) ?? srcGroup;
         const key = `${s.id}|r|${ch.source.index}-${ch.target.index}`;
         meshes.push({ key, seriesIndex: s.index, dataIndex: p.index, triangles: tri, color: withAlpha(srcGroup.color ?? s.color, o.ribbonOpacity ?? 0.45) });
-        hits.push({ kind: 'mesh', key, series: s, dataIndex: p.index, anchor: { x: cx, y: cy } });
+        // Focus anchor: halfway along the ribbon's middle curve.
+        const sm = polar(cx, cy, inner, (ch.source.startAngle + ch.source.endAngle) / 2);
+        const tm = polar(cx, cy, inner, (ch.target.startAngle + ch.target.endAngle) / 2);
+        const mid = { x: 0.25 * sm.x + 0.5 * cx + 0.25 * tm.x, y: 0.25 * sm.y + 0.5 * cy + 0.25 * tm.y };
+        hits.push({ kind: 'mesh', key, series: s, dataIndex: p.index, anchor: mid });
+        // d3 merges i → j and j → i into one ribbon: the other direction gets a keyboard anchor of its own.
+        const back = ch.source.index !== ch.target.index ? ribbonOf(ch.target.index, ch.source.index) : undefined;
+        if (back) hits.push({ kind: 'anchor', key: `${key}|back`, series: s, dataIndex: back.index, anchor: mid });
         void k;
       });
     }
@@ -314,6 +342,25 @@ export const chordSeries: SeriesDefinition<ChordSeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
+  describeItem: (s, p, f) => {
+    if (p.datum?.__kind === 'ribbon') {
+      const names = s.points.filter((q) => q.datum?.__kind === 'group');
+      const from = names[p.datum.i as number]?.label;
+      const to = names[p.datum.j as number]?.label;
+      return `From ${from} to ${to}, ${valueText(s, p.y, f, p.index)}`;
+    }
+    const out = s.points.filter((q) => q.datum?.__kind === 'ribbon' && q.datum.i === p.index);
+    const into = s.points.filter((q) => q.datum?.__kind === 'ribbon' && q.datum.j === p.index);
+    const sum = (l: typeof out) => l.reduce((a, q) => a + (q.y ?? 0), 0);
+    return `${p.label}: ${valueText(s, sum(out), f)} out to ${plural(out.length, 'group')}, ${valueText(s, sum(into), f)} in from ${plural(into.length, 'group')}`;
+  },
+  summarize: (series, f) =>
+    summarizeEach(series, (s) => {
+      const groups = s.points.filter((p) => p.datum?.__kind === 'group' && !p.datum.__hidden);
+      const ribbons = s.points.filter((p) => p.datum?.__kind === 'ribbon');
+      const top = ribbons.reduce<(typeof ribbons)[number] | null>((a, p) => (!a || (p.y ?? 0) > (a.y ?? 0) ? p : a), null);
+      return `${plural(groups.length, 'group')} (${listText(groups.slice(0, 8).map((g) => g.label ?? g.key))}) with ${plural(ribbons.length, 'flow')}.${top ? ` Largest flow: ${chordSeries.describeItem!(s, top, f)}.` : ''}`;
+    }),
   createRenderer: (d) => new ChordRenderer(d),
 };
 
@@ -374,5 +421,10 @@ export const radialBarSeries: SeriesDefinition<RadialBarSeriesOptions> = {
   },
   legendEntries: itemLegend,
   formatValue: (s, p, f) => formatSeriesValue(s, p.y, f, 'tooltip', p.index),
+  describeItem: (s, p, f) => {
+    const max = s.options.maxValue;
+    return `${p.label ?? p.key}: ${valueText(s, p.y, f, p.index)}${max ? ` of ${valueText(s, max, f)} (${percentText(p.y ?? 0, max, f)})` : ''}`;
+  },
+  summarize: (series, f) => summarizeEach(series, (s) => shareSummary(s, f, 'bar')),
   createRenderer: (d) => new RadialBarRenderer(d),
 };

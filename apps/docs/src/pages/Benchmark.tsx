@@ -1,26 +1,59 @@
+import { withBase } from '../base';
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { RenderEngine } from '@rsc-gl/core';
 import { BarChart, LineChart, ScatterChart, type ChartHandle } from '@rsc-gl/react';
 import { Callout, H2, Page } from '../components/docs';
 import { useSite } from '../components/docs';
-import { BAR_GAP, LINE_WIDTH, SCENARIOS, X_TICKS, makeData, markerSize, valueTicks, type Dataset, type Scenario } from '../demos/bench/scenarios';
+import {
+  BAR_GAP,
+  GRID_CHART_HEIGHT,
+  GRID_MIN_WIDTH,
+  GRID_POINTS,
+  LINE_WIDTH,
+  SCENARIOS,
+  X_TICKS,
+  makeData,
+  markerSize,
+  rand,
+  shiftLine,
+  valueTicks,
+  type Dataset,
+  type Scenario,
+} from '../demos/bench/scenarios';
 
 // The comparison libraries load only on this page.
 const LegacyChart = lazy(() => import('../demos/bench/LegacyCharts'));
 const D3Chart = lazy(() => import('../demos/bench/D3Charts'));
-const LEGACY = 'Legacy library';
+const LEGACY = 'React Spectrum Charts';
 const D3 = 'D3';
 const OURS = 'RSC-GL';
 type Lib = typeof OURS | typeof D3 | typeof LEGACY;
 const LIBS: Lib[] = [OURS, D3, LEGACY];
 const STORAGE_KEY = 'rsc-gl-bench-results-v2';
 /** Bumped whenever the harness changes what or how it measures; stored results from older versions are dropped. */
-const HARNESS_VERSION = 4;
+const HARNESS_VERSION = 5;
 /** Rounds per library: multiples of 6 cycle through every ordering of three libraries equally often. */
 const ROUND_OPTIONS = [1, 6, 12, 18, 24];
 
 /* ------------------------------------------------------------------ metrics */
 
-type MetricKey = 'firstPaint' | 'blocked' | 'tbt' | 'update' | 'resize' | 'fps' | 'p95Frame' | 'worstFrame' | 'dropped' | 'heap' | 'unmount' | 'domNodes';
+type MetricKey =
+  | 'firstPaint'
+  | 'blocked'
+  | 'tbt'
+  | 'update'
+  | 'resize'
+  | 'fps'
+  | 'p95Frame'
+  | 'worstFrame'
+  | 'dropped'
+  | 'liveFps'
+  | 'liveP95'
+  | 'liveDropped'
+  | 'heap'
+  | 'unmount'
+  | 'domNodes'
+  | 'gpuContexts';
 
 interface MetricDef {
   key: MetricKey;
@@ -28,6 +61,8 @@ interface MetricDef {
   unit: 'ms' | 'fps' | '%' | 'MB' | '';
   better: 'lower' | 'higher';
   help: string;
+  /** Shown and exported, but no verdict: a structural count where "fewer" is not a win on its own. */
+  info?: boolean;
 }
 
 const METRICS: MetricDef[] = [
@@ -36,7 +71,7 @@ const METRICS: MetricDef[] = [
     label: 'First paint',
     unit: 'ms',
     better: 'lower',
-    help: 'Mount to the second frame after the chart reports its first render.',
+    help: 'Mount to the second frame after the chart reports its first render. In the grid scenarios, until the last of the N charts has painted.',
   },
   {
     key: 'blocked',
@@ -71,7 +106,7 @@ const METRICS: MetricDef[] = [
     label: 'Hover / live fps',
     unit: 'fps',
     better: 'higher',
-    help: 'Frame rate during a pointer sweep (tooltips, hit testing) or 30 updates/s in the live scenario. Capped by the display.',
+    help: 'Frame rate during a pointer sweep (tooltips, hit testing) or 30 updates/s in the live scenario. In the grid scenarios the pointer visits every chart in view in turn. Capped by the display.',
   },
   {
     key: 'p95Frame',
@@ -95,6 +130,27 @@ const METRICS: MetricDef[] = [
     help: 'Frames that took over 1.5× the display interval.',
   },
   {
+    key: 'liveFps',
+    label: 'Live fps',
+    unit: 'fps',
+    better: 'higher',
+    help: 'Grid scenarios: every chart gets new data (one point in, one out) on every animation frame for 3 s. Frame rate during that time, capped by the display.',
+  },
+  {
+    key: 'liveP95',
+    label: 'Live p95 frame',
+    unit: 'ms',
+    better: 'lower',
+    help: 'Grid scenarios: 95th percentile frame time while every chart updates each frame.',
+  },
+  {
+    key: 'liveDropped',
+    label: 'Live dropped',
+    unit: '%',
+    better: 'lower',
+    help: 'Grid scenarios: frames over 1.5× the display interval while every chart updates each frame.',
+  },
+  {
     key: 'heap',
     label: 'JS heap growth',
     unit: 'MB',
@@ -115,9 +171,34 @@ const METRICS: MetricDef[] = [
     better: 'lower',
     help: 'Elements inside the chart container after mount.',
   },
+  {
+    key: 'gpuContexts',
+    label: 'GPU contexts',
+    unit: '',
+    better: 'lower',
+    info: true,
+    help: 'Grid scenarios: WebGL contexts created while the N charts mount (counted by wrapping canvas getContext for that moment only), and for RSC-GL the GPU devices its render engines hold, whichever is larger. RSC-GL shares one device across every chart (on WebGPU each chart canvas is configured on that one device; on WebGL2 charts copy from one shared context). D3 and React Spectrum Charts draw with SVG or Canvas 2D and use none. Not scored.',
+  },
 ];
 const metricDef = (k: MetricKey) => METRICS.find((m) => m.key === k)!;
-const TABLE_METRICS: MetricKey[] = ['firstPaint', 'blocked', 'update', 'resize', 'fps', 'p95Frame', 'worstFrame', 'dropped', 'heap', 'unmount', 'domNodes'];
+const TABLE_METRICS: MetricKey[] = [
+  'firstPaint',
+  'blocked',
+  'tbt',
+  'update',
+  'resize',
+  'fps',
+  'p95Frame',
+  'worstFrame',
+  'dropped',
+  'liveFps',
+  'liveP95',
+  'liveDropped',
+  'heap',
+  'unmount',
+  'domNodes',
+  'gpuContexts',
+];
 
 interface Stats {
   n: number;
@@ -205,10 +286,10 @@ interface Verdict {
  * numbers from the same test (e.g. fps, p95 and worst frame from one sweep)
  * cannot multiply a single win. DOM nodes are structural, not performance.
  */
-const SCORED: MetricKey[] = ['firstPaint', 'tbt', 'update', 'resize', 'p95Frame', 'unmount'];
+const SCORED: MetricKey[] = ['firstPaint', 'tbt', 'update', 'resize', 'p95Frame', 'liveP95', 'unmount'];
 
 /** Measurements whose end is detected on a frame boundary: differences under one frame are not real. */
-const FRAME_QUANTIZED = new Set<MetricKey>(['firstPaint', 'update', 'resize', 'unmount', 'p95Frame', 'worstFrame']);
+const FRAME_QUANTIZED = new Set<MetricKey>(['firstPaint', 'update', 'resize', 'unmount', 'p95Frame', 'worstFrame', 'liveP95']);
 
 function normalCdf(z: number): number {
   // Abramowitz-Stegun 7.1.26 approximation of erf.
@@ -325,6 +406,7 @@ function verdicts(rows: LibResult[]): Verdict[] {
   const out: Verdict[] = [];
   const frame = Math.max(0, ...rows.map((r) => r.refreshMs ?? 0));
   for (const m of METRICS) {
+    if (m.info) continue;
     const cands = rows
       .map((r) => ({
         lib: r.lib,
@@ -522,8 +604,20 @@ function moveTo(x: number, y: number, scope: Element, prev: Element | null): Ele
   return el;
 }
 
-/** Frame times while a synthetic pointer sweeps the plot (or while live data streams in). */
-async function sampleFrames(target: Element | null, ms: number, yBand: [number, number] = [0.5, 0.3]): Promise<number[]> {
+/** A pointer path in viewport coordinates, `k` running from 0 to 1 over the sweep. */
+type Route = (k: number) => [number, number];
+
+/**
+ * Frame times while a synthetic pointer sweeps the plot (or while live data
+ * streams in). `route` replaces the default sweep; it is built after the
+ * target has been scrolled into view.
+ */
+async function sampleFrames(
+  target: Element | null,
+  ms: number,
+  yBand: [number, number] = [0.5, 0.3],
+  route?: (target: Element) => Route | null,
+): Promise<number[]> {
   const deltas: number[] = [];
   if (target) {
     // Hit testing (elementFromPoint) only sees the visible viewport, and real users hover visible charts.
@@ -531,6 +625,7 @@ async function sampleFrames(target: Element | null, ms: number, yBand: [number, 
     await frames(3);
   }
   const r = target?.getBoundingClientRect();
+  const path = target && route ? route(target) : null;
   const t0 = await nextFrame();
   let last = t0;
   let under: Element | null = null;
@@ -540,7 +635,8 @@ async function sampleFrames(target: Element | null, ms: number, yBand: [number, 
     last = t;
     if (target && r) {
       const k = ((t - t0) / ms) % 1;
-      under = moveTo(r.left + r.width * (0.05 + 0.9 * k), r.top + r.height * (yBand[0] + yBand[1] * Math.sin(k * 12)), target, under);
+      const [x, y] = path ? path(k) : [r.left + r.width * (0.05 + 0.9 * k), r.top + r.height * (yBand[0] + yBand[1] * Math.sin(k * 12))];
+      under = moveTo(x, y, target, under);
     }
     if (t - t0 >= ms) break;
   }
@@ -567,6 +663,55 @@ async function sampleFrames(target: Element | null, ms: number, yBand: [number, 
   }
   return deltas;
 }
+
+/**
+ * Grid sweep: the pointer visits every chart that is fully in view (and not
+ * under a sticky header), in reading order, crossing each plot from left to
+ * right. Every library gets the same path because the grid layout is shared.
+ */
+function gridRoute(selector: string) {
+  return (scope: Element): Route | null => {
+    const cells = [...scope.querySelectorAll(selector)]
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => {
+        if (r.width < 1 || r.top < 0 || r.left < 0 || r.bottom > window.innerHeight || r.right > window.innerWidth) return false;
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && scope.contains(hit);
+      });
+    if (!cells.length) return null;
+    return (k) => {
+      const f = k * cells.length;
+      const j = Math.min(cells.length - 1, Math.floor(f));
+      const u = f - j;
+      const r = cells[j];
+      return [r.left + r.width * (0.08 + 0.84 * u), r.top + r.height * (0.45 + 0.25 * Math.sin(u * Math.PI * 2))];
+    };
+  };
+}
+
+/**
+ * GPU contexts created while a grid mounts. Wraps canvas getContext only for
+ * that moment and records canvases given a WebGL context (the kind browsers
+ * cap per page). Call the returned function to stop and read the count.
+ */
+function trackGpuContexts(): () => number {
+  if (typeof HTMLCanvasElement === 'undefined') return () => 0;
+  const proto = HTMLCanvasElement.prototype;
+  const original = proto.getContext;
+  const canvases = new Set<HTMLCanvasElement>();
+  proto.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+    const ctx = (original as (this: HTMLCanvasElement, type: string, ...rest: unknown[]) => RenderingContext | null).call(this, type, ...rest);
+    if (ctx && /webgl/i.test(type)) canvases.add(this);
+    return ctx;
+  } as typeof original;
+  return () => {
+    proto.getContext = original;
+    return canvases.size;
+  };
+}
+
+/** GPU devices held by RSC-GL's render engines (one per backend configuration, shared by every chart on the page). */
+const rscGlDevices = () => RenderEngine.all().filter((e) => e.backend).length;
 
 /** Every ordering of the libraries, so each one follows each other one equally often. */
 function orderings(libs: Lib[]): Lib[][] {
@@ -785,6 +930,35 @@ function useStream(base: Dataset | null, active: boolean): Dataset | null {
   return d;
 }
 
+/**
+ * Grid live updates: on every animation frame, every chart gets a new dataset
+ * (one point in, one out). A library that cannot keep up gets fewer frames and
+ * so fewer updates, which is what the frame rate then shows. Seeded, so every
+ * library is sent the same values.
+ */
+function useGridStream(bases: Dataset[] | null, active: boolean): Dataset[] | null {
+  const [d, setD] = useState<Dataset[] | null>(null);
+  useEffect(() => {
+    if (!active || !bases?.length) {
+      setD(null);
+      return;
+    }
+    const r = rand(11);
+    let cur = bases;
+    let t = bases[0].xs.length;
+    let raf = 0;
+    const tick = () => {
+      cur = cur.map((c) => shiftLine(c, t, c.ys[c.ys.length - 1] + r() - 0.5));
+      t++;
+      setD(cur);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [active, bases]);
+  return d;
+}
+
 /* ------------------------------------------------------------------ page */
 
 interface Settings {
@@ -798,21 +972,36 @@ interface Settings {
   allowHeavy: boolean;
 }
 
+/** The legacy library with its SVG renderer on a large grid: as slow as the heavy scenarios. */
+const heavyLegacySvg = (sc: Scenario, s: Settings) => !!sc.heavySvg && s.runLegacy && s.legacyRenderer === 'svg';
+
 /** Libraries that run for a scenario: heavy SVG / legacy runs need the confirmation box. */
 function libsFor(sc: Scenario, s: Settings): Lib[] {
   return LIBS.filter((lib) => {
     if (lib === D3) return s.runD3 && (!sc.heavy || s.d3Renderer === 'canvas' || s.allowHeavy);
-    if (lib === LEGACY) return s.runLegacy && (!sc.heavy || s.allowHeavy);
+    if (lib === LEGACY) return s.runLegacy && (!sc.heavy || s.allowHeavy) && (!heavyLegacySvg(sc, s) || s.allowHeavy);
     return true;
   });
 }
+
+/** Hover target inside one library's chart container (each chart has one). */
+const PLOT_SELECTOR: Record<Lib, string> = {
+  [OURS]: '.rgl-plot',
+  [D3]: 'svg.d3-plot',
+  [LEGACY]: 'canvas.marks, svg.marks',
+};
 
 const rendererLabel = (lib: Lib, s: Settings, backend: string) => (lib === OURS ? backend || 'webgpu / webgl2' : lib === D3 ? s.d3Renderer : s.legacyRenderer);
 
 function loadStored(): LibResult[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as LibResult[]).filter((x) => x.harness === HARNESS_VERSION) : [];
+    // Results saved before the library was named on this page used 'Legacy library'.
+    return raw
+      ? (JSON.parse(raw) as LibResult[])
+          .filter((x) => x.harness === HARNESS_VERSION)
+          .map((x) => ((x.lib as string) === 'Legacy library' ? { ...x, lib: LEGACY } : x))
+      : [];
   } catch {
     return [];
   }
@@ -869,6 +1058,9 @@ export function BenchmarkPage() {
   const timeouts = useRef(0);
   const strictCount = useRef(0);
   const streamData = useStream(active.kind === 'stream' ? data : null, streaming);
+  const gridStream = useGridStream(active.kind === 'grid' ? copies : null, streaming);
+  /** Size of one chart as laid out in the last round, recorded with the results. */
+  const chartSizeRef = useRef<string | undefined>(undefined);
   const charts = active.charts ?? 1;
 
   // Warm the comparison bundles so their download is not counted as render time.
@@ -922,10 +1114,14 @@ export function BenchmarkPage() {
     const heap0 = heapMB();
     readyCount.current = 0;
     const stopLong = trackLongTasks();
+    // Grids only: count the WebGL contexts the charts create (the wrapper is removed as soon as every chart has drawn).
+    const stopContexts = sc.kind === 'grid' ? trackGpuContexts() : null;
     const isReady = new Promise<void>((r) => (ready.current = r));
     const t0 = performance.now();
     setMount(lib, true);
-    if (!(await withTimeout(isReady, READY_TIMEOUT))) {
+    const drew = await withTimeout(isReady, READY_TIMEOUT);
+    const glContexts = stopContexts?.() ?? 0;
+    if (!drew) {
       // A chart that never reports ready: record the round as missing instead of hanging the run.
       stopLong();
       ready.current = null;
@@ -945,19 +1141,38 @@ export function BenchmarkPage() {
     push('heap', preciseHeap.current ? heapMB() - heap0 : Number.NaN);
     const box = boxes[lib].current;
     push('domNodes', box?.querySelectorAll('*').length ?? 0);
+    if (sc.kind === 'grid') push('gpuContexts', lib === OURS ? Math.max(rscGlDevices(), glContexts) : glContexts);
+    const cellBox = box?.querySelector(':scope > div > *')?.getBoundingClientRect();
+    if (cellBox && lib === OURS) chartSizeRef.current = `${Math.round(cellBox.width)}x${Math.round(cellBox.height)}`;
     await settle(interval);
+
+    // Grids: every chart gets new data on every frame for 3 s.
+    if (sc.kind === 'grid') {
+      setStreamTarget(lib);
+      setStreaming(true);
+      const live = await sampleFrames(null, 3000);
+      setStreaming(false);
+      const sortedLive = [...live].sort((a, b) => a - b);
+      const spanLive = live.reduce((a, b) => a + b, 0);
+      push('liveFps', (live.length * 1000) / Math.max(1, spanLive));
+      push('liveP95', quantile(sortedLive, 0.95));
+      push('liveDropped', (100 * live.filter((d) => d > interval * 1.5).length) / Math.max(1, live.length));
+      await settle(interval);
+    }
 
     // Interaction: pointer sweep, or 30 updates/s for the live scenario.
     let deltas: number[];
-    if (sc.kind === 'stream') {
+    if (sc.kind === 'grid') {
+      // Across the grid: the pointer visits every chart in view in turn.
+      deltas = await sampleFrames(box, 2400, undefined, gridRoute(PLOT_SELECTOR[lib]));
+    } else if (sc.kind === 'stream') {
       setStreamTarget(lib);
       setStreaming(true);
       deltas = await sampleFrames(null, 3000);
       setStreaming(false);
     } else {
-      const plot =
-        lib === OURS ? box?.querySelector('.rgl-plot') : lib === D3 ? box?.querySelector('svg.d3-plot') : box?.querySelector('canvas.marks, svg.marks');
-      // Bars: sweep low in the plot, where every bar is under the pointer (the legacy library highlights only when the pointer is on a bar).
+      const plot = box?.querySelector(PLOT_SELECTOR[lib]);
+      // Bars: sweep low in the plot, where every bar is under the pointer (React Spectrum Charts highlights only when the pointer is on a bar).
       deltas = await sampleFrames(plot ?? null, 1200, sc.kind === 'bar' ? [0.8, 0.03] : [0.5, 0.3]);
     }
     const sorted = [...deltas].sort((a, b) => a - b);
@@ -1001,6 +1216,7 @@ export function BenchmarkPage() {
     await frames(2);
     const d = makeData(sc);
     const alt = sc.kind === 'stream' ? null : makeData(sc, 8);
+    chartSizeRef.current = undefined;
     setData(d);
     chartsRef.current = sc.charts ?? 1;
     await frames(2);
@@ -1009,7 +1225,7 @@ export function BenchmarkPage() {
     setEnv((e) => (e ? { ...e, refreshMs: interval } : e));
     const libs = libsFor(sc, s);
     // Every library gets the same number of rounds; heavy scenarios are capped at 6 (one full set of orderings) because the slow libraries take seconds per round.
-    const rounds = sc.heavy ? Math.min(6, s.runs) : s.runs;
+    const rounds = sc.heavy || (heavyLegacySvg(sc, s) && libs.includes(LEGACY)) ? Math.min(6, s.runs) : s.runs;
     timeouts.current = 0;
     const samples = new Map<Lib, Partial<Record<MetricKey, number[]>>>(libs.map((l) => [l, {}]));
     const backends = new Map<Lib, string>();
@@ -1046,12 +1262,13 @@ export function BenchmarkPage() {
 
     // Leave every chart on screen for a visual comparison (not timed; the heaviest stay off).
     const show = { ...none };
-    for (const lib of libs) show[lib] = !(sc.heavy && lib !== OURS && (lib === LEGACY || s.d3Renderer === 'svg'));
+    for (const lib of libs) show[lib] = !(sc.heavy && lib !== OURS && (lib === LEGACY || s.d3Renderer === 'svg')) && !(sc.heavySvg && lib === LEGACY);
     setMounted(show);
 
     const at = new Date().toISOString();
     const plotBox = boxes[OURS].current?.getBoundingClientRect();
-    const chartSize = plotBox ? `${Math.round(plotBox.width / ((sc.charts ?? 1) > 1 ? 4 : 1))}x${sc.kind === 'many' ? 110 : 320}` : undefined;
+    const chartSize =
+      chartSizeRef.current ?? (plotBox ? `${Math.round(plotBox.width / ((sc.charts ?? 1) > 1 ? 4 : 1))}x${sc.kind === 'many' ? 110 : 320}` : undefined);
     const interrupted = hiddenRef.current;
     return libs
       .filter((lib) => Object.keys(samples.get(lib)!).length > 0)
@@ -1063,7 +1280,7 @@ export function BenchmarkPage() {
         lib,
         renderer: rendererLabel(lib, s, backends.get(lib) ?? ''),
         backend: lib === OURS ? (backends.get(lib) ?? '') : lib === D3 ? `d3 ${s.d3Renderer}` : `vega ${s.legacyRenderer}`,
-        sampling: lib === OURS && (sc.kind === 'line' || sc.kind === 'many' || sc.kind === 'stream') ? s.sampling : false,
+        sampling: lib === OURS && (sc.kind === 'line' || sc.kind === 'many' || sc.kind === 'stream' || sc.kind === 'grid') ? s.sampling : false,
         rounds: samples.get(lib)!.firstPaint?.length ?? 0,
         samples: samples.get(lib)!,
         at,
@@ -1095,10 +1312,13 @@ export function BenchmarkPage() {
   const shownFor = (lib: Lib, i: number): Dataset | null =>
     active.kind === 'stream' && lib === streamTarget && streaming
       ? streamData
-      : override?.lib === lib
-        ? (override.data[i] ?? override.data[0])
-        : (copies?.[i] ?? copies?.[0] ?? data);
-  const height = active.kind === 'many' ? 110 : 320;
+      : active.kind === 'grid' && lib === streamTarget && streaming && gridStream
+        ? (gridStream[i] ?? gridStream[0])
+        : override?.lib === lib
+          ? (override.data[i] ?? override.data[0])
+          : (copies?.[i] ?? copies?.[0] ?? data);
+  const height = active.kind === 'many' ? 110 : active.kind === 'grid' ? GRID_CHART_HEIGHT : 320;
+  const isGrid = active.kind === 'grid';
 
   const panels = (lib: Lib): ReactNode => {
     if (!shownFor(lib, 0) || !mounted[lib]) return null;
@@ -1108,7 +1328,8 @@ export function BenchmarkPage() {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: charts > 1 ? 'repeat(4, minmax(0, 1fr))' : 'minmax(0, 1fr)',
+            // Grids: as many columns as fit at the minimum chart width, the same layout for every library.
+            gridTemplateColumns: isGrid ? `repeat(auto-fill, minmax(${GRID_MIN_WIDTH}px, 1fr))` : charts > 1 ? 'repeat(4, minmax(0, 1fr))' : 'minmax(0, 1fr)',
             gap: 6,
           }}
         >
@@ -1147,7 +1368,9 @@ export function BenchmarkPage() {
   const selectedRows = results.filter((r) => r.scenarioId === selected.id && r.runId === newestRun);
   const latest = (lib: Lib) => selectedRows.find((r) => r.lib === lib);
   const selectedVerdicts = verdicts(LIBS.map(latest).filter((r): r is LibResult => !!r));
-  const heavyNote = selected.heavy && !settings.allowHeavy && (settings.runLegacy || (settings.runD3 && settings.d3Renderer === 'svg'));
+  const heavyNote =
+    !settings.allowHeavy &&
+    ((selected.heavy && (settings.runLegacy || (settings.runD3 && settings.d3Renderer === 'svg'))) || heavyLegacySvg(selected, settings));
 
   const exportPayload = () => ({
     generatedAt: new Date().toISOString(),
@@ -1168,19 +1391,43 @@ export function BenchmarkPage() {
   return (
     <Page
       title="Benchmark: GPU vs SVG / Canvas"
-      lede="The same data and the same chart, rendered live in your browser by RSC-GL (WebGPU / WebGL2), hand-written D3 (SVG or Canvas 2D) and the legacy Vega-based library (SVG or Canvas 2D). Each library is measured alone, several times, taking turns in every possible order."
+      lede="The same data and the same chart, rendered live in your browser by RSC-GL (WebGPU / WebGL2), hand-written D3 (SVG or Canvas 2D) and React Spectrum Charts (Vega-based) (SVG or Canvas 2D). Each library is measured alone, several times, taking turns in every possible order."
     >
       <Callout kind="warning">
-        Large legacy and D3 SVG runs (100,000+ points) can freeze this tab for a long time or run out of memory: each mark becomes a scene-graph object (and,
-        with SVG, a DOM node). They are skipped unless you tick the confirmation box, and are capped at 6 rounds when they do. All libraries run unminified
-        development builds here; production builds are faster for all of them.
+        Large React Spectrum Charts and D3 SVG runs (100,000+ points) can freeze this tab for a long time or run out of memory: each mark becomes a scene-graph
+        object (and, with SVG, a DOM node). They are skipped unless you tick the confirmation box, and are capped at 6 rounds when they do. All libraries run
+        unminified development builds here; production builds are faster for all of them.
       </Callout>
 
       <div style={{ display: 'grid', gap: 10, margin: '14px 0' }}>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {SCENARIOS.map((s) => (
-            <button key={s.id} className="btn" data-primary={s.id === scenarioId} disabled={busy} onClick={() => setScenarioId(s.id)}>
+        <div role="group" aria-label="Scenario" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {SCENARIOS.filter((s) => s.kind !== 'grid').map((s) => (
+            <button
+              key={s.id}
+              className="btn"
+              data-primary={s.id === scenarioId}
+              aria-pressed={s.id === scenarioId}
+              disabled={busy}
+              onClick={() => setScenarioId(s.id)}
+            >
               {s.label}
+            </button>
+          ))}
+        </div>
+        <div role="group" aria-label="Many charts on one page" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: 13, color: 'var(--muted)' }}>Many charts on one page ({GRID_POINTS}-point lines):</span>
+          {SCENARIOS.filter((s) => s.kind === 'grid').map((s) => (
+            <button
+              key={s.id}
+              className="btn"
+              data-primary={s.id === scenarioId}
+              aria-pressed={s.id === scenarioId}
+              disabled={busy}
+              onClick={() => setScenarioId(s.id)}
+              title={s.label}
+              aria-label={s.label}
+            >
+              {s.charts} charts
             </button>
           ))}
         </div>
@@ -1223,7 +1470,7 @@ export function BenchmarkPage() {
             </label>
             <InfoTip label="Warm-up mount">
               Before timing anything, each library draws the chart once and removes it, untimed. The first chart on a page pays one-time costs that later charts
-              don&apos;t: the browser compiling the library&apos;s code, RSC-GL creating its GPU device and shaders, the legacy library setting up its Vega
+              don&apos;t: the browser compiling the library&apos;s code, RSC-GL creating its GPU device and shaders, React Spectrum Charts setting up its Vega
               parser. Warming up keeps those out of the results, so you compare everyday rendering speed. Turn it off to include first-load costs.
             </InfoTip>
           </span>
@@ -1234,12 +1481,13 @@ export function BenchmarkPage() {
             <InfoTip label="RSC-GL line sampling">
               RSC-GL&apos;s default for long lines. A chart can only show so much detail across its width, so RSC-GL keeps the highest and lowest point in each
               pixel column (min-max) and skips the rest. The line looks the same and no peaks are lost, but far fewer points are drawn. It is off here by
-              default so all three libraries draw every point; turn it on to see RSC-GL&apos;s normal behaviour. Affects the line, live and dashboard scenarios.
+              default so all three libraries draw every point; turn it on to see RSC-GL&apos;s normal behavior. Affects the line, live, dashboard and grid
+              scenarios.
             </InfoTip>
           </span>
           <label style={{ color: '#d9475b', fontWeight: 600 }}>
             <input type="checkbox" checked={settings.allowHeavy} disabled={busy} onChange={(e) => set('allowHeavy', e.target.checked)} /> Include heavy SVG /
-            legacy runs (may freeze this tab)
+            React Spectrum Charts runs (may freeze this tab)
           </label>
         </div>
         <div
@@ -1258,7 +1506,7 @@ export function BenchmarkPage() {
             className="btn"
             disabled={busy}
             onClick={() => void start(SCENARIOS)}
-            title="Every scenario in turn. Heavy SVG / legacy runs follow the checkbox above."
+            title="Every scenario in turn. Heavy SVG / React Spectrum Charts runs follow the checkbox above."
           >
             Run full suite
           </button>
@@ -1268,7 +1516,12 @@ export function BenchmarkPage() {
             </button>
           )}
           <span style={{ color: 'var(--muted)' }}>
-            {status || (heavyNote ? 'Heavy scenario: the slow SVG / legacy runs are skipped unless you include them.' : '')}
+            {status ||
+              (heavyNote
+                ? selected.heavySvg
+                  ? 'Large grid: React Spectrum Charts with SVG is skipped unless you include heavy runs (or switch it to Canvas 2D).'
+                  : 'Heavy scenario: the slow SVG / React Spectrum Charts runs are skipped unless you include them.'
+                : '')}
           </span>
         </div>
       </div>
@@ -1284,7 +1537,8 @@ export function BenchmarkPage() {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          // Grids get the full width per library, so each grid has room for several columns.
+          gridTemplateColumns: isGrid ? 'minmax(0, 1fr)' : 'repeat(auto-fit, minmax(300px, 1fr))',
           gap: 14,
         }}
       >
@@ -1347,6 +1601,43 @@ export function BenchmarkPage() {
         </>
       )}
 
+      <H2>What many charts cost</H2>
+      <p>
+        Dashboards and small multiples put dozens of charts on one page. The grid scenarios measure what that costs: {GRID_POINTS}-point line charts, 4 to 100
+        at once, mounted together in one CSS grid, one library at a time. A line is the chart most often repeated in a grid, and every library draws it as a
+        single path, so the test isolates the cost of each chart rather than of each mark. Three costs decide how a library copes. (For larger, interactive
+        versions of this, such as 64 charts on one GPU device, a 50-chart streaming wall and a 1M-row crossfilter, see the{' '}
+        <a href={withBase('/showcase')}>showcase</a>.)
+      </p>
+      <ul>
+        <li>
+          <b>GPU context limits.</b> Browsers cap the number of live WebGL contexts per page; Chromium-based browsers keep about 16. When a page creates one
+          more, the browser drops the oldest (Chromium logs &ldquo;Too many active WebGL contexts&rdquo;), and that chart goes blank until it rebuilds. A GPU
+          library that gives every chart its own context therefore loses charts somewhere past that limit. (Neither of the other libraries tested here uses a
+          GPU context, so this applies to GPU chart libraries in general.) WebGPU has no such cap, but a device per chart still compiles its own pipelines and
+          holds its own buffers. RSC-GL creates one device per page and shares it: on WebGPU each chart&apos;s canvas is configured on that device, on WebGL2
+          each chart is drawn in one shared context and copied to its own canvas. All charts share one requestAnimationFrame loop, and only charts that changed
+          are drawn. The <i>GPU contexts</i> column shows the count at every grid size.
+        </li>
+        <li>
+          <b>SVG DOM size.</b> Each SVG chart is a DOM subtree: axes, ticks, labels and gridlines, plus one element per mark (one path for a line, one element
+          per bar or point). The page&apos;s node count therefore grows with charts × marks, and every node takes part in style recalculation, layout and hit
+          testing. A line is one element, but its path data ({GRID_POINTS} coordinates) is rebuilt as a string, parsed and rasterized on the main thread on
+          every update. The <i>DOM nodes</i> column shows the measured count.
+        </li>
+        <li>
+          <b>Memory per canvas.</b> Every canvas has a backing store of width × height × device pixel ratio² × 4 bytes: a 300 × 120 px chart at a ratio of 2 is
+          576,000 bytes (about 0.58 MB), per layer. A WebGL context adds its own drawing buffer and, usually, depth and multisample buffers. RSC-GL also gives
+          each chart its own canvases (marks and a text overlay), so it pays the per-canvas cost too; what it avoids is a GPU context per chart.
+        </li>
+      </ul>
+      <p>
+        Per grid round the harness records: the time until the last chart has painted, blocking time while they mount, JS heap growth (with precise memory
+        info), DOM nodes, GPU contexts, 3 s of live updates where every chart gets new data on every frame (fps, p95 frame, dropped frames), and a pointer sweep
+        that visits each chart in view (fps), followed by the usual data update, resize and unmount. React Spectrum Charts runs with SVG at 64 and 100 charts
+        need the heavy-run confirmation and are capped at 6 rounds.
+      </p>
+
       <H2>Same chart in all three</H2>
       <ul>
         <li>Identical data from a seeded generator; each library receives it in its usual input format, prepared before timing starts.</li>
@@ -1355,13 +1646,13 @@ export function BenchmarkPage() {
           no legend, no animation.
         </li>
         <li>
-          Same hover behaviour: a tooltip, and for scatter and bars every other mark dims (D3 sets each mark&apos;s opacity, the legacy library re-encodes them,
-          RSC-GL fades them on the GPU). Synthetic input sends the events a real mouse does (over / out / move, pointer and mouse) to the element under the
-          pointer.
+          Same hover behavior: a tooltip, and for scatter and bars every other mark dims (D3 sets each mark&apos;s opacity, React Spectrum Charts re-encodes
+          them, RSC-GL fades them on the GPU). Synthetic input sends the events a real mouse does (over / out / move, pointer and mouse) to the element under
+          the pointer.
         </li>
         <li>
-          Same axes: every bar category gets a tick, with labels thinned to fit; value axes ask every library for the same tick count (the legacy library&apos;s
-          own rule, about 3 at full size and 2 on the dashboard; 10 on numeric x axes); horizontal gridlines.
+          Same axes: every bar category gets a tick, with labels thinned to fit; value axes ask every library for the same tick count (React Spectrum
+          Charts&apos;s own rule, about 3 at full size and 2 on the dashboard; 10 on numeric x axes); horizontal gridlines.
         </li>
         <li>
           Counterbalanced and isolated: every round and every dashboard chart gets its own fresh copy of the data (so nothing reuses a cache), libraries take
@@ -1369,11 +1660,16 @@ export function BenchmarkPage() {
           page. All libraries warm up and get the same number of rounds.
         </li>
         <li>
+          Grids: all N charts mount in one React commit, in one CSS grid ({GRID_MIN_WIDTH}+ px wide columns, {GRID_CHART_HEIGHT} px tall charts), so every
+          library gets the same layout. Live updates come from one animation-frame loop with seeded values, and every library&apos;s input format is rebuilt on
+          every step, so each pays the same harness cost.
+        </li>
+        <li>
           Remaining differences: RSC-GL reads scatter points from a typed array (its documented fast path for large data). Its line sampling is off by default
-          here so every library draws every vertex; turn it on to see the default behaviour. The D3 baseline has no accessibility layer and no responsive
+          here so every library draws every vertex; turn it on to see the default behavior. The D3 baseline has no accessibility layer and no responsive
           resizing, and reads its width immediately instead of waiting for a resize observer (about one frame of head start), so it does less work than the
-          other two. On line hover RSC-GL also draws a crosshair and the legacy library a rule; RSC-GL fades marks over 180 ms and stops highlighting beyond 30
-          px from a point. Timings end when the main thread presents a frame; GPU and rasterization work finishing later is not captured. The page runs as a
+          other two. On line hover RSC-GL also draws a crosshair and React Spectrum Charts a rule; RSC-GL fades marks over 180 ms and stops highlighting beyond
+          30 px from a point. Timings end when the main thread presents a frame; GPU and rasterization work finishing later is not captured. The page runs as a
           development build; production builds are faster for all three.
         </li>
       </ul>
@@ -1662,9 +1958,9 @@ function Scoreboard({ results }: { results: LibResult[] }) {
           every library, so they mostly produce ties.
         </p>
         <p style={{ margin: 0 }}>
-          One measurement per family is scored (first paint, blocking time, data update, resize, p95 frame, unmount), so several numbers from the same test
-          can&apos;t multiply a single win. Heap and DOM nodes are shown but not scored. Only each scenario&apos;s newest run counts, and runs with the tab
-          hidden, React StrictMode on or timed-out rounds are left out.
+          One measurement per family is scored (first paint, blocking time, data update, resize, p95 frame, live-update p95 frame on grids, unmount), so several
+          numbers from the same test can&apos;t multiply a single win. Heap and DOM nodes are shown but not scored. Only each scenario&apos;s newest run counts,
+          and runs with the tab hidden, React StrictMode on or timed-out rounds are left out.
         </p>
         {excluded > 0 && (
           <p style={{ margin: '6px 0 0', color: '#d9475b', fontWeight: 600 }}>
@@ -1677,7 +1973,7 @@ function Scoreboard({ results }: { results: LibResult[] }) {
             These results mix renderers (
             {[...d3Renderers]
               .map((x) => `D3 ${x}`)
-              .concat([...legacyRenderers].map((x) => `legacy ${x}`))
+              .concat([...legacyRenderers].map((x) => `React Spectrum Charts ${x}`))
               .join(', ')}
             ) across scenarios. For a single comparison, run every scenario with the same settings (Run full suite).
           </p>
@@ -1730,7 +2026,7 @@ function ResultsTable({ results }: { results: LibResult[] }) {
               </td>
               <td style={td}>
                 {r.renderer}
-                {r.lib === OURS && !r.sampling && /Line|Dashboard/.test(r.scenario) ? ' · no sampling' : ''}
+                {r.lib === OURS && !r.sampling && /Line|Dashboard|Grid/.test(r.scenario) ? ' · no sampling' : ''}
               </td>
               <td style={td}>{r.rounds}</td>
               {TABLE_METRICS.map((k) => (
@@ -1792,7 +2088,7 @@ function BenchPanel({ title, subtitle, r, children, accent }: { title: string; s
         }}
       >
         {stat('firstPaint')}
-        {stat('update')}
+        {r?.samples.liveFps ? stat('liveFps') : stat('update')}
         {stat('fps')}
         {stat('domNodes')}
       </div>
@@ -1952,7 +2248,27 @@ function toMarkdown(results: LibResult[], env: Environment | null): string {
       `${env.cores ?? '?'} cores · GPU ${env.gpuAdapter ?? env.webglRenderer ?? 'unknown'} · ${env.refreshMs ? `${Math.round(1000 / env.refreshMs)} Hz` : ''} · ${env.buildMode} build`,
       '',
     );
-  const cols: MetricKey[] = ['firstPaint', 'blocked', 'update', 'resize', 'fps', 'p95Frame', 'dropped', 'domNodes'];
+  // Grid-only measurements get a column only when some result has them.
+  const cols = (
+    [
+      'firstPaint',
+      'blocked',
+      'tbt',
+      'update',
+      'resize',
+      'fps',
+      'p95Frame',
+      'dropped',
+      'liveFps',
+      'liveP95',
+      'liveDropped',
+      'heap',
+      'domNodes',
+      'gpuContexts',
+    ] as MetricKey[]
+  ).filter(
+    (k) => ['firstPaint', 'blocked', 'update', 'resize', 'fps', 'p95Frame', 'dropped', 'domNodes'].includes(k) || results.some((r) => stats(r.samples[k])),
+  );
   out.push(`| Scenario | Library | Renderer | Rounds | ${cols.map((k) => metricDef(k).label).join(' | ')} |`);
   out.push(`|${' --- |'.repeat(4 + cols.length)}`);
   for (const [, rows] of scenarioGroups(results))

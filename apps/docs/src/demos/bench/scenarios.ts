@@ -1,4 +1,4 @@
-export type ScenarioKind = 'scatter' | 'line' | 'bar' | 'stream' | 'many';
+export type ScenarioKind = 'scatter' | 'line' | 'bar' | 'stream' | 'many' | 'grid';
 
 export interface Scenario {
   id: string;
@@ -10,7 +10,26 @@ export interface Scenario {
   charts?: number;
   /** Legacy runs at this size can freeze the tab for a long time. */
   heavy?: boolean;
+  /** Only the legacy library's SVG renderer is heavy at this size (it needs the same confirmation). */
+  heavySvg?: boolean;
 }
+
+/** Chart counts of the "many charts on one page" family. */
+export const GRID_SIZES = [4, 16, 36, 64, 100];
+/** Points per chart in the grid family: one 500-point line each (see the benchmark page for why a line). */
+export const GRID_POINTS = 500;
+/** Height of one grid chart, and the narrowest a grid column may get, in CSS px. */
+export const GRID_CHART_HEIGHT = 120;
+export const GRID_MIN_WIDTH = 140;
+
+const GRID_SCENARIOS: Scenario[] = GRID_SIZES.map((charts) => ({
+  id: `grid-${charts}`,
+  kind: 'grid',
+  label: `Grid · ${charts} charts × ${GRID_POINTS} points`,
+  n: GRID_POINTS,
+  charts,
+  heavySvg: charts >= 64,
+}));
 
 export const SCENARIOS: Scenario[] = [
   { id: 'bar-12', kind: 'bar', label: 'Bars · 12 categories', n: 12 },
@@ -72,13 +91,7 @@ export const SCENARIOS: Scenario[] = [
     n: 2_000,
     charts: 24,
   },
-  {
-    id: 'many-100',
-    kind: 'many',
-    label: 'Dashboard · 100 charts × 500 points',
-    n: 500,
-    charts: 100,
-  },
+  ...GRID_SCENARIOS,
 ];
 
 /** Deterministic pseudo-random generator so both libraries get identical data. */
@@ -175,4 +188,22 @@ export function makeData(s: Scenario, seed = 7): Dataset {
   }
   const categories = s.kind === 'bar' ? Array.from({ length: n }, (_, i) => `C${i + 1}`) : undefined;
   return withInputs(s.kind, xs, ys, categories);
+}
+
+/**
+ * Live update step for a line: drops the oldest point and appends (x, y).
+ * Every library's input format is rebuilt on every step, so each pays the
+ * same harness cost whichever library is being measured.
+ */
+export function shiftLine(cur: Dataset, x: number, y: number): Dataset {
+  const n = cur.xs.length;
+  const xs = new Float64Array(n);
+  const ys = new Float64Array(n);
+  xs.set(cur.xs.subarray(1));
+  ys.set(cur.ys.subarray(1));
+  xs[n - 1] = x;
+  ys[n - 1] = y;
+  const rows: Record<string, unknown>[] = new Array(n);
+  for (let i = 0; i < n; i++) rows[i] = { x: xs[i], y: ys[i] };
+  return { xs, ys, rows, plainXs: Array.from(xs), plainYs: Array.from(ys) };
 }

@@ -7,6 +7,7 @@ import { GeomRenderer, type GeomHit, type GeomLabel, type GeomOutput } from './g
 import { normalizeGroups } from './normalize';
 import type { LayoutContext, LegendEntry, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { maxOf } from '../data/extent';
+import { percentText, shareSummary, shownPoints, summarizeEach, valueText } from '../a11y/describe';
 
 export interface MorphSeriesOptions extends BaseSeriesOptions {
   type: 'morph';
@@ -132,5 +133,10 @@ export const morphSeries: SeriesDefinition<MorphSeriesOptions> = {
     return series.flatMap((s) => s.points.map((p) => ({ id: String(p.datum?.__id ?? p.key), label: String(p.x), color: rgbaToCss(p.color ?? s.color), shape: 'rect' as const, seriesIndex: s.index, dataIndex: p.index })));
   },
   formatValue: (s, p, f) => formatSeriesValue(s, p.y, f, 'tooltip', p.index),
+  describeItem(s, p, f) {
+    const total = shownPoints(s).reduce((a, q) => a + Math.max(0, q.y as number), 0);
+    return `${p.label ?? String(p.x)}: ${valueText(s, p.y, f, p.index)}, ${percentText(p.y ?? 0, total, f)} of ${valueText(s, total, f)}`;
+  },
+  summarize: (series, f) => summarizeEach(series, (s) => shareSummary(s, f, 'item')),
   createRenderer: (d) => new MorphRenderer(d),
 };

@@ -102,7 +102,7 @@ void main() {
   vec3 L = normalize(u.light.xyz);
   float diff = max(dot(normalize(v_normal), L), 0.0);
   float shade = u.light.w + (1.0 - u.light.w) * diff;
-  vec3 col = v_color.rgb * shade * (0.88 + 0.12 * v_top);
+  vec3 col = v_color.rgb * shade * (1.0 - (1.0 - u.light.w) * 0.2069 * (1.0 - v_top)); // 0.88..1 gradient, none when unlit
   float a = v_color.a * u.opacity;
   outColor = vec4(col * a, a);
 }
@@ -157,7 +157,7 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
   let L = normalize(u.light.xyz);
   let diff = max(dot(normalize(vin.normal), L), 0.0);
   let shade = u.light.w + (1.0 - u.light.w) * diff;
-  let col = vin.color.rgb * shade * (0.88 + 0.12 * vin.top);
+  let col = vin.color.rgb * shade * (1.0 - (1.0 - u.light.w) * 0.2069 * (1.0 - vin.top));
   let a = vin.color.a * u.opacity;
   return vec4f(col * a, a);
 }
@@ -308,7 +308,7 @@ void main() {
   vec3 n = vec3(v_uv.x, -v_uv.y, sqrt(1.0 - r2));
   vec3 L = normalize(vec3(-0.4, 0.6, 0.7));
   float diff = max(dot(n, L), 0.0);
-  float spec = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0) * 0.35;
+  float spec = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0) * 0.35 * (1.0 - u.light.w) / 0.58;
   vec3 col = v_color.rgb * (u.light.w + (1.0 - u.light.w) * diff) + spec;
   float edge = clamp((1.0 - sqrt(r2)) * 8.0, 0.0, 1.0);
   float a = v_color.a * u.opacity * edge;
@@ -363,7 +363,7 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
   let n = vec3f(vin.uv.x, -vin.uv.y, sqrt(1.0 - r2));
   let L = normalize(vec3f(-0.4, 0.6, 0.7));
   let diff = max(dot(n, L), 0.0);
-  let spec = pow(max(dot(reflect(-L, n), vec3f(0.0, 0.0, 1.0)), 0.0), 24.0) * 0.35;
+  let spec = pow(max(dot(reflect(-L, n), vec3f(0.0, 0.0, 1.0)), 0.0), 24.0) * 0.35 * (1.0 - u.light.w) / 0.58;
   let col = vin.color.rgb * (u.light.w + (1.0 - u.light.w) * diff) + vec3f(spec);
   let edge = clamp((1.0 - sqrt(r2)) * 8.0, 0.0, 1.0);
   let a = vin.color.a * u.opacity * edge;
