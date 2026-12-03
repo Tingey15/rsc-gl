@@ -33,6 +33,20 @@ function escape(s: string): string {
   return s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
 }
 
+/** Chart width (px) below which a left or right legend moves under the plot, unless `responsive` says otherwise. */
+export const LEGEND_BREAKPOINT = 480;
+
+/**
+ * Whether a left or right legend should sit below the plot for a chart `width` px wide: true when the chart
+ * is narrower than the breakpoint (`legend.responsive`: true or omitted is 480px, a number sets it, false never).
+ */
+export function legendBelow(legend: LegendOptions | boolean | undefined, width: number): boolean {
+  if (typeof legend !== 'object' || (legend.position !== 'left' && legend.position !== 'right')) return false;
+  const r = legend.responsive;
+  const breakpoint = r === false ? 0 : typeof r === 'number' ? r : LEGEND_BREAKPOINT;
+  return width > 0 && width < breakpoint;
+}
+
 /** HTML legend. Rendered as buttons when toggleable so it is keyboard accessible. */
 export class LegendView {
   readonly el: HTMLElement;

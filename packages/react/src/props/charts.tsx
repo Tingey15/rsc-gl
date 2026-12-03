@@ -125,7 +125,7 @@ const PIE_TYPES = [pieSeries];
 export const PieChart = /*#__PURE__*/ forwardRef<ChartHandle, PieChartProps>(function PieChart(p, ref) {
   const options: ChartOptions = {
     ...commonOptions(p, { legend: true }),
-    legend: p.hideLegend ? false : (p.legend ?? { position: 'right' }),
+    legend: p.hideLegend ? false : { position: 'right', ...p.legend },
     series: p.series.map((s) => ({ ...s, type: 'pie' as const })),
   };
   return (

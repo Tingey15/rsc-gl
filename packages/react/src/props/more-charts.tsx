@@ -24,6 +24,8 @@ import {
   sunburstSeries,
   treemapSeries,
   vennSeries,
+  waffleSeries,
+  type WaffleSeriesOptions,
   waterfallSeries,
   type AxisOptions,
   type BoxplotSeriesOptions,
@@ -67,7 +69,8 @@ function seriesChart<O extends { type: string }>(def: SeriesDefinition<any>, dis
     const axes = cfg.axes?.(p) ?? {};
     const options: ChartOptions = {
       ...commonOptions(p, { legend: true }),
-      legend: p.hideLegend ? false : (p.legend ?? cfg.legend ?? true),
+      // A legend object fills in over the chart's defaults (`{ responsive: false }` keeps a pie's legend at the right).
+      legend: p.hideLegend ? false : p.legend && typeof cfg.legend === 'object' ? { ...cfg.legend, ...p.legend } : (p.legend ?? cfg.legend ?? true),
       xAxis: p.xAxis ?? axes.xAxis,
       yAxis: p.yAxis ?? axes.yAxis,
       grid: p.grid ?? (cfg.noGrid ? { horizontal: false, vertical: false } : undefined),
@@ -181,6 +184,13 @@ export const MapChart = /*#__PURE__*/ seriesChart<MapSeriesOptions>(mapSeries, '
 
 /** Bar, pie, donut and radial layouts of the same data; switching morphs the shapes on the GPU. */
 export const MorphChart = /*#__PURE__*/ seriesChart<MorphSeriesOptions>(morphSeries, 'MorphChart', { legend: false, noGrid: true });
+
+/**
+ * Part-to-whole as a grid of cells: one shared waffle, one per category (`layout: 'multiples'`), bars of cells
+ * (`'bars'`), a half arc or parliament chart (`'arc'`), a round waffle (`'circle'`) or a block per category
+ * (`'clusters'`). Unit charts (`unit`), goals (`total`), partial cells, fill order and custom entrances.
+ */
+export const WaffleChart = /*#__PURE__*/ seriesChart<WaffleSeriesOptions>(waffleSeries, 'WaffleChart', { legend: { position: 'right' }, noGrid: true });
 
 /** Lines and areas in polar coordinates (categorical or continuous angles, spirals). */
 export const RadialLineChart = /*#__PURE__*/ seriesChart<RadialLineSeriesOptions>(radialLineSeries, 'RadialLineChart', { legend: { position: 'bottom' }, noGrid: true });

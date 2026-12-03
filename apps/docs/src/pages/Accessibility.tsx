@@ -46,6 +46,14 @@ const COVERAGE: { type: string; keyboard: Level; announce: Level; table: Level; 
   { type: 'Chord', keyboard: 'full', announce: 'full', table: 'full', description: 'full', note: 'Both directions of a two-way ribbon are separate stops.' },
   { type: 'Radial bars', keyboard: 'full', announce: 'full', table: 'full', description: 'full' },
   { type: 'Funnel, pyramid', keyboard: 'full', announce: 'full', table: 'full', description: 'full' },
+  {
+    type: 'Waffle',
+    keyboard: 'full',
+    announce: 'full',
+    table: 'full',
+    description: 'full',
+    note: 'Each category is one stop (not each cell); its cells light up together. The sentence gives the value, the share and the cells; the summary names the grid and what one cell is worth.',
+  },
   { type: 'Treemap', keyboard: 'full', announce: 'full', table: 'full', description: 'full', note: 'Groups are stops too (focus on their header).' },
   { type: 'Sankey', keyboard: 'full', announce: 'full', table: 'full', description: 'full' },
   { type: 'Venn', keyboard: 'full', announce: 'full', table: 'full', description: 'full' },
@@ -155,6 +163,10 @@ export function AccessibilityPage() {
           The GPU and overlay canvases are <code>aria-hidden</code>. All information is available through the semantic layer.
         </li>
         <li>Reduced-motion preferences disable transitions (and the 3D camera does not turn towards focused items).</li>
+        <li>
+          A marquee with <code>compare</code> announces the change when the drag ends (“Jan 5 to Feb 3. Revenue up $7.7k (+6.4%), from $120.1k to
+          $127.8k.”), so the comparison is not only visual.
+        </li>
       </ul>
 
       <H2>Every chart, accessible</H2>

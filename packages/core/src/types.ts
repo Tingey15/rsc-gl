@@ -417,6 +417,11 @@ export interface ScatterLabelOptions {
 
 export interface LegendOptions {
   position?: 'top' | 'bottom' | 'left' | 'right';
+  /**
+   * A left or right legend moves below the plot while the chart is narrower than 480px (phones), and back
+   * when it widens. A number sets that width in px; false keeps the legend at the side. Default true.
+   */
+  responsive?: boolean | number;
   align?: 'start' | 'middle' | 'end';
   title?: string;
   /** Click toggles series visibility. */

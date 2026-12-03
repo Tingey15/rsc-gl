@@ -15,6 +15,7 @@ import {
   ScatterChart,
   SunburstChart,
   TreemapChart,
+  WaffleChart,
   WaterfallChart,
   type EasingName,
 } from '@rsc-gl/react';
@@ -188,6 +189,12 @@ const CHARTS: Record<string, (p: Props) => ReactNode> = {
       })),
     };
     return <SunburstChart height={H} colorScheme={scheme} animation={animation} series={[{ root }]} />;
+  },
+  Waffle: ({ seed, n, scheme, animation }) => {
+    const r = rng(seed);
+    const data = names.slice(0, Math.max(2, Math.min(8, Math.round(n / 2)))).map((label) => ({ label, value: Math.round(5 + r() * 40) }));
+    // A waffle staggers by default (0.6); its series timing passes the slider's value through, 0 included.
+    return <WaffleChart height={H} colorScheme={scheme} animation={animation} series={[{ data, animation: { stagger: animation.stagger } }]} />;
   },
   Funnel: ({ seed, n, scheme, animation }) => {
     const r = rng(seed);

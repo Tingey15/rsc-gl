@@ -23,6 +23,7 @@ import {
   SunburstChart,
   TreemapChart,
   VennChart,
+  WaffleChart,
   WaterfallChart,
 } from '@rsc-gl/react';
 import { rng } from '../data';
@@ -187,6 +188,25 @@ export default function A11yGallery() {
                 { label: 'Activated', value: 2100 },
                 { label: 'Paid', value: 640 },
               ],
+            },
+          ]}
+        />
+      </A11yCard>
+      <A11yCard title="Waffle">
+        <WaffleChart
+          {...common}
+          title="Commute mode"
+          legend={{ position: 'bottom' }}
+          series={[
+            {
+              label: 'Commuters',
+              data: [
+                { label: 'Car', value: 46 },
+                { label: 'Transit', value: 27 },
+                { label: 'Bike', value: 12 },
+                { label: 'Walk', value: 9 },
+              ],
+              total: 100,
             },
           ]}
         />

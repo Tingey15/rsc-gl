@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-02T06:53:56.800Z",
+ "generatedAt": "2026-12-03T20:05:59.345Z",
  "interfaces": [
   {
    "name": "HighlightScopeOptions",
@@ -1387,6 +1387,12 @@
      "optional": true,
      "type": "'top' | 'bottom' | 'left' | 'right'",
      "doc": ""
+    },
+    {
+     "name": "responsive",
+     "optional": true,
+     "type": "boolean | number",
+     "doc": "A left or right legend moves below the plot while the chart is narrower than 480px (phones), and back when it widens. A number sets that width in px; false keeps the legend at the side. Default true."
     },
     {
      "name": "align",
@@ -3388,6 +3394,222 @@
      "optional": false,
      "type": "MarqueeSelection | null",
      "doc": ""
+    },
+    {
+     "name": "comparison",
+     "optional": true,
+     "type": "MarqueeComparison | null",
+     "doc": "Change across the selection, per series (when `compare` is on)."
+    }
+   ]
+  },
+  {
+   "name": "MarqueeSeriesChange",
+   "package": "core",
+   "file": "packages/core/src/plugins/marquee.ts",
+   "doc": "Change of one series across a marquee selection.",
+   "props": [
+    {
+     "name": "seriesId",
+     "optional": false,
+     "type": "string",
+     "doc": ""
+    },
+    {
+     "name": "label",
+     "optional": false,
+     "type": "string",
+     "doc": ""
+    },
+    {
+     "name": "color",
+     "optional": false,
+     "type": "string",
+     "doc": "CSS color of the series."
+    },
+    {
+     "name": "from",
+     "optional": false,
+     "type": "{ x: DomainValue; y: number; dataIndex: number }",
+     "doc": "The compared points: first and last in the selection ('ends'), or lowest and highest ('extremes')."
+    },
+    {
+     "name": "to",
+     "optional": false,
+     "type": "{ x: DomainValue; y: number; dataIndex: number }",
+     "doc": ""
+    },
+    {
+     "name": "change",
+     "optional": false,
+     "type": "number",
+     "doc": "`to.y - from.y`."
+    },
+    {
+     "name": "percent",
+     "optional": false,
+     "type": "number | null",
+     "doc": "Change relative to `from.y` (0.05 = 5%); null when `from.y` is 0."
+    },
+    {
+     "name": "direction",
+     "optional": false,
+     "type": "'up' | 'down' | 'flat'",
+     "doc": ""
+    },
+    {
+     "name": "favorable",
+     "optional": false,
+     "type": "boolean | null",
+     "doc": "Whether the change is good news (an increase, or a decrease with `invert`). Null when flat."
+    },
+    {
+     "name": "min",
+     "optional": false,
+     "type": "number",
+     "doc": "Statistics over every point in the selection."
+    },
+    {
+     "name": "max",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "mean",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "count",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "text",
+     "optional": false,
+     "type": "{ from: string; to: string; change: string; percent: string; fromX: string; toX: string; min: string; max: string; mean: string }",
+     "doc": "Formatted pieces, as the badge shows them."
+    }
+   ]
+  },
+  {
+   "name": "MarqueeComparison",
+   "package": "core",
+   "file": "packages/core/src/plugins/marquee.ts",
+   "doc": "What a marquee selection changed: one entry per compared series, and a sentence for screen readers.",
+   "props": [
+    {
+     "name": "x",
+     "optional": false,
+     "type": "[DomainValue, DomainValue]",
+     "doc": "Selected x range (as in the selection)."
+    },
+    {
+     "name": "span",
+     "optional": false,
+     "type": "{ from: string; to: string }",
+     "doc": "First and last selected point across the compared series, formatted (the badge header)."
+    },
+    {
+     "name": "series",
+     "optional": false,
+     "type": "MarqueeSeriesChange[]",
+     "doc": ""
+    },
+    {
+     "name": "text",
+     "optional": false,
+     "type": "string",
+     "doc": "\"Jan 5 to Feb 3. Market value up 7.7 (+6.85%), from 112.4 to 120.1.\""
+    }
+   ]
+  },
+  {
+   "name": "MarqueeCompareOptions",
+   "package": "core",
+   "file": "packages/core/src/plugins/marquee.ts",
+   "doc": "",
+   "props": [
+    {
+     "name": "series",
+     "optional": true,
+     "type": "string[]",
+     "doc": "Ids of the series to compare. Default: every visible series with at least two points in the selection."
+    },
+    {
+     "name": "between",
+     "optional": true,
+     "type": "'ends' | 'extremes'",
+     "doc": "Compare the first and last point in the selection (default), or its lowest and highest point, in time order (on ties, the first lowest and the first highest)."
+    },
+    {
+     "name": "maxSeries",
+     "optional": true,
+     "type": "number",
+     "doc": "Rows in the badge (more series are still reported by `onCompare`; rows that don't fit the plot's height are summarized). Default 4."
+    },
+    {
+     "name": "upColor",
+     "optional": true,
+     "type": "ColorInput",
+     "doc": "Colors for good news, bad news and no change. Default: a green and a red with readable contrast in light and dark themes."
+    },
+    {
+     "name": "downColor",
+     "optional": true,
+     "type": "ColorInput",
+     "doc": ""
+    },
+    {
+     "name": "flatColor",
+     "optional": true,
+     "type": "ColorInput",
+     "doc": ""
+    },
+    {
+     "name": "invert",
+     "optional": true,
+     "type": "boolean | string[]",
+     "doc": "A decrease is good news (costs, latency): swaps the up and down colors. `true` for every series, or the ids of the series it applies to. Default false."
+    },
+    {
+     "name": "percent",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Show the % change. Default true."
+    },
+    {
+     "name": "stats",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Add the lowest, highest and average value over the selection. Default false."
+    },
+    {
+     "name": "markers",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Mark the compared points and join them with a dashed line. Default true."
+    },
+    {
+     "name": "position",
+     "optional": true,
+     "type": "'top' | 'bottom'",
+     "doc": "Where the badge sits in the plot. Default 'top'."
+    },
+    {
+     "name": "format",
+     "optional": true,
+     "type": "(value: number, seriesId: string) => string",
+     "doc": "Formats values and changes (default: the series' tooltip format)."
+    },
+    {
+     "name": "announce",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Announce the result to screen readers when a drag ends. Default true."
     }
    ]
   },
@@ -3431,13 +3653,13 @@
      "name": "overlay",
      "optional": true,
      "type": "boolean",
-     "doc": "Draw the selection rectangle. Default true."
+     "doc": "Draw the selection rectangle and its edge labels. Default true. A `compare` badge still shows when this is false."
     },
     {
      "name": "labels",
      "optional": true,
      "type": "boolean",
-     "doc": "Value badges at the selection edges. Default true."
+     "doc": "Value badges at the selection edges. Default true, or false when `compare` is on."
     },
     {
      "name": "preventTooltip",
@@ -3474,6 +3696,18 @@
      "optional": true,
      "type": "(selection: MarqueeSelection | null) => void",
      "doc": "Called when a drag finishes, with the selection (null when cleared)."
+    },
+    {
+     "name": "compare",
+     "optional": true,
+     "type": "boolean | MarqueeCompareOptions",
+     "doc": "Ready-made comparison: a badge with the values at both ends of the selection, the change and the % change (green up, red down), markers on the compared points, and a screen-reader announcement. Edge badges (`labels`) default to off when it is on."
+    },
+    {
+     "name": "onCompare",
+     "optional": true,
+     "type": "(comparison: MarqueeComparison | null) => void",
+     "doc": "Called with the comparison whenever it changes (null when cleared). Requires `compare`."
     }
    ]
   },
@@ -3489,6 +3723,12 @@
      "optional": true,
      "type": "boolean",
      "doc": "@deprecated use `action: 'zoom'`."
+    },
+    {
+     "name": "current",
+     "optional": true,
+     "type": "() => MarqueeOptions | undefined",
+     "doc": "Reads options that may change after the plugin is created (hosts that re-render, e.g. React)."
     }
    ]
   },
@@ -4762,6 +5002,12 @@
      "optional": true,
      "type": "'top' | 'bottom' | 'left' | 'right'",
      "doc": ""
+    },
+    {
+     "name": "responsive",
+     "optional": true,
+     "type": "boolean | number",
+     "doc": "A left or right legend moves below the chart while it is narrower than 480px (a number sets the width; false keeps it at the side). Default true."
     },
     {
      "name": "align",
@@ -6320,6 +6566,269 @@
      "optional": true,
      "type": "number[]",
      "doc": "Explicit spoke positions for numeric angles."
+    }
+   ]
+  },
+  {
+   "name": "WaffleSeriesOptions",
+   "package": "core",
+   "file": "packages/core/src/series/waffle.ts",
+   "extends": "BaseSeriesOptions",
+   "doc": "",
+   "props": [
+    {
+     "name": "type",
+     "optional": false,
+     "type": "'waffle'",
+     "doc": ""
+    },
+    {
+     "name": "data",
+     "optional": true,
+     "type": "ReadonlyArray<number | null | Datum>",
+     "doc": "Rows: `{ label, value }` (see `dimension` / `metric`), or plain numbers."
+    },
+    {
+     "name": "rows",
+     "optional": true,
+     "type": "number",
+     "doc": "Grid rows. Default 10."
+    },
+    {
+     "name": "columns",
+     "optional": true,
+     "type": "number",
+     "doc": "Grid columns. Default 10."
+    },
+    {
+     "name": "total",
+     "optional": true,
+     "type": "number",
+     "doc": "Value of the whole grid. Default: the sum of the visible values. Set it to show progress toward a goal (cells past the values stay empty)."
+    },
+    {
+     "name": "unit",
+     "optional": true,
+     "type": "number",
+     "doc": "Value of one cell (a unit chart): the grid grows to fit, keeping `columns` (row fill) or `rows` (column fill). Takes precedence over `total`; shares are then of the sum of the values."
+    },
+    {
+     "name": "layout",
+     "optional": true,
+     "type": "WaffleLayout",
+     "doc": "Cell arrangement, see {@link WaffleLayout}. Default 'grid'."
+    },
+    {
+     "name": "fillDirection",
+     "optional": true,
+     "type": "'row' | 'column'",
+     "doc": "Cells fill along rows (default) or down columns (`grid` and `multiples`)."
+    },
+    {
+     "name": "origin",
+     "optional": true,
+     "type": "WaffleOrigin",
+     "doc": "Corner the first cell sits in (`grid` and `multiples`; on `arc` and `circle` a 'right' origin starts on the right). Default 'top-left'."
+    },
+    {
+     "name": "snake",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Every other row (or column) runs backwards, so categories stay in one connected run (`grid` and `multiples`)."
+    },
+    {
+     "name": "sort",
+     "optional": true,
+     "type": "'none' | 'desc' | 'asc'",
+     "doc": "Category order: as given (default), or largest / smallest first."
+    },
+    {
+     "name": "gap",
+     "optional": true,
+     "type": "number",
+     "doc": "Gap between cells in px. Default: about 12% of a cell, 0.5 to 4 px."
+    },
+    {
+     "name": "cellShape",
+     "optional": true,
+     "type": "'square' | 'rounded' | 'circle'",
+     "doc": "Cell shape. Default 'rounded' ('circle' on the `arc` layout)."
+    },
+    {
+     "name": "cellRadius",
+     "optional": true,
+     "type": "number",
+     "doc": "Corner radius (px) for square and rounded cells."
+    },
+    {
+     "name": "partialCells",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Fractional values fill part of a cell instead of being rounded to whole cells (not on `arc` and `circle`, which round)."
+    },
+    {
+     "name": "rounding",
+     "optional": true,
+     "type": "'largest-remainder' | 'round' | 'floor' | 'ceil'",
+     "doc": "Whole-cell rounding. 'largest-remainder' (default) keeps the cell total equal to the rounded value total."
+    },
+    {
+     "name": "showEmpty",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Draw cells not taken by any category (`grid`, `multiples`, `arc` and `circle`). Default true."
+    },
+    {
+     "name": "emptyColor",
+     "optional": true,
+     "type": "ColorInput",
+     "doc": "Color of empty cells. Default a light neutral."
+    },
+    {
+     "name": "aspect",
+     "optional": true,
+     "type": "'square' | 'fill'",
+     "doc": "Square cells centered in the plot (default), or cells stretched to fill it (`grid`, `multiples` and `bars`)."
+    },
+    {
+     "name": "showLabels",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Category labels on the `multiples`, `bars` and `clusters` layouts. Default true."
+    },
+    {
+     "name": "valueLabel",
+     "optional": true,
+     "type": "'percent' | 'value' | 'both' | 'cells' | false",
+     "doc": "Value shown next to those labels. Default 'percent'."
+    },
+    {
+     "name": "legendValue",
+     "optional": true,
+     "type": "'percent' | 'value' | false",
+     "doc": "Value appended to each legend entry. Default 'percent'."
+    },
+    {
+     "name": "barWidth",
+     "optional": true,
+     "type": "number",
+     "doc": "Thickness in cells of each bar in the `bars` layout. Default 2."
+    },
+    {
+     "name": "orientation",
+     "optional": true,
+     "type": "'vertical' | 'horizontal'",
+     "doc": "Direction of the `bars` layout: columns standing up (default) or rows reading left to right, with the labels in front."
+    },
+    {
+     "name": "arcAngle",
+     "optional": true,
+     "type": "number",
+     "doc": "Sweep of the `arc` layout in degrees: 180 is a half circle (default), 360 a full ring. 30 to 360."
+    },
+    {
+     "name": "innerRadius",
+     "optional": true,
+     "type": "number",
+     "doc": "Hole of the `arc` layout as a fraction of its radius. Default 0.4 (0 to 0.95)."
+    },
+    {
+     "name": "arcRows",
+     "optional": true,
+     "type": "number",
+     "doc": "Rows of the `arc` layout. Default: the count that makes the cells largest."
+    },
+    {
+     "name": "arcFill",
+     "optional": true,
+     "type": "'wedge' | 'rows'",
+     "doc": "Fill order of the `arc` and `circle` layouts. 'wedge' (default) sweeps around, so each category takes a slice; 'rows' fills the arc one row after another from the inside, and the circle from the bottom up like a glass. `origin` ending in 'right' starts on the right (counter-clockwise on the circle)."
+    },
+    {
+     "name": "centerLabel",
+     "optional": true,
+     "type": "string",
+     "doc": "Large text in the middle of the `arc` layout, e.g. the total."
+    },
+    {
+     "name": "centerCaption",
+     "optional": true,
+     "type": "string",
+     "doc": "Small text under `centerLabel`, e.g. 'seats'."
+    },
+    {
+     "name": "enterAnimation",
+     "optional": true,
+     "type": "WaffleEnter",
+     "doc": "How the cells enter. Default 'cascade'. Timing comes from `animation` (`stagger` defaults to 0.6)."
+    },
+    {
+     "name": "updateAnimation",
+     "optional": true,
+     "type": "'flow' | 'recolor'",
+     "doc": "How a data change moves the cells (it sweeps through them in fill order, whatever `enterAnimation` is). 'flow' (default): each category keeps its cells, which travel to their new places. 'recolor': cells stay put and change color. Switching between the two takes effect at once, without animating."
+    },
+    {
+     "name": "animation",
+     "optional": true,
+     "type": "boolean | { duration?: number; easing?: EasingName; stagger?: number }",
+     "doc": "Per-series transition (duration, easing, stagger) overriding the chart's. `false` disables it."
+    }
+   ]
+  },
+  {
+   "name": "WaffleAllocation",
+   "package": "core",
+   "file": "packages/core/src/series/waffle.ts",
+   "doc": "",
+   "props": [
+    {
+     "name": "rows",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "columns",
+     "optional": false,
+     "type": "number",
+     "doc": ""
+    },
+    {
+     "name": "cells",
+     "optional": false,
+     "type": "number",
+     "doc": "Cells in the grid: rows × columns, or for the `arc`, `circle` and `clusters` layouts with `unit` exactly the cells the values need."
+    },
+    {
+     "name": "unit",
+     "optional": false,
+     "type": "number",
+     "doc": "Value of one cell."
+    },
+    {
+     "name": "total",
+     "optional": false,
+     "type": "number",
+     "doc": "Value the whole grid stands for."
+    },
+    {
+     "name": "points",
+     "optional": false,
+     "type": "SeriesPoint[]",
+     "doc": "Visible points in drawing order."
+    },
+    {
+     "name": "counts",
+     "optional": false,
+     "type": "number[]",
+     "doc": "Whole cells per visible point."
+    },
+    {
+     "name": "exact",
+     "optional": false,
+     "type": "number[]",
+     "doc": "Exact (fractional) cells per visible point."
     }
    ]
   },

@@ -14,6 +14,7 @@ import {
   ScatterChart,
   SparkLineChart,
   TreemapChart,
+  WaffleChart,
 } from '@rsc-gl/react';
 import { Bar3DChart } from '@rsc-gl/3d/react';
 import { useDemoScheme } from '../util';
@@ -204,6 +205,14 @@ export default function DashboardDemo() {
             {...common}
             xAxis={[{ categoryGapRatio: 0.3, labels: every(d.labels, 6) }]}
             series={[{ data: d.candles, dimension: 'period', label: 'ASP' }]}
+          />
+        </Card>
+        <Card title="Orders by device" sub="Share of orders, each cell 1%">
+          <WaffleChart
+            {...common}
+            legend={{ position: 'bottom' }}
+            // Shares rounded to 0.1 can add up to 99.9 or 100.1: measure them against 100.
+            series={[{ data: d.devices, label: 'Orders', total: 100, valueFormatter: (v) => (v === null ? '' : `${v}%`) }]}
           />
         </Card>
         <Card title="Sessions by country" sub="Index, selected regions" span={2}>

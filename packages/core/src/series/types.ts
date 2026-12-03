@@ -74,6 +74,8 @@ export interface LayoutContext {
   /** Server-side / vector rendering: no GPU resources may be created. */
   headless?: boolean;
   enterAnimation: boolean;
+  /** A resize during a running transition: `transition` finishes it over the remaining time, unstaggered. */
+  retarget?: boolean;
   theme: ChartTheme;
   scheme: ColorScheme;
   formatter: Formatter;
@@ -170,7 +172,7 @@ export interface SeriesDefinition<O extends BaseSeriesOptions = BaseSeriesOption
   process?(series: ResolvedSeries<O>[]): void;
   createRenderer(device: GpuDevice): SeriesRenderer;
   /** Custom legend entries (e.g. one per pie slice). Defaults to one per series. */
-  legendEntries?(series: ResolvedSeries<O>[]): LegendEntry[];
+  legendEntries?(series: ResolvedSeries<O>[], formatter: Formatter): LegendEntry[];
   /** Formats a value for tooltips / legends. */
   formatValue?(series: ResolvedSeries<O>, point: SeriesPoint, formatter: Formatter): string;
   /**
@@ -187,6 +189,8 @@ export interface SeriesDefinition<O extends BaseSeriesOptions = BaseSeriesOption
   summarize?(series: ResolvedSeries<O>[], formatter: Formatter, ctx?: DescribeContext): string;
   /** ↑ / ↓ move keyboard focus to the nearest item above / below (grids such as heatmaps) instead of to another series. */
   spatialNavigation?: boolean;
+  /** Point positions in the order ← / → visit them, when that is not the data order (a sorted waffle). */
+  navOrder?(series: ResolvedSeries<O>): number[] | null;
 }
 
 /** Helpers handed to `describeItem` / `summarize`. */

@@ -1,3 +1,4 @@
+import { layoutBox } from '../chart/layout-box';
 import { injectStyles } from '../components/styles';
 import type { ChartOptions } from '../types';
 import { cloneable, type FromWorker, type ToWorker, type WorkerTooltip } from './protocol';
@@ -42,7 +43,7 @@ export class WorkerChart {
     this.tip.className = 'rgl-tooltip';
     Object.assign(this.tip.style, { position: 'absolute', pointerEvents: 'none', opacity: '0', transition: 'opacity .12s', zIndex: '5' });
     container.append(this.canvas, this.tip);
-    const r = container.getBoundingClientRect();
+    const r = layoutBox(container);
     const off = this.canvas.transferControlToOffscreen();
     this.send({ type: 'init', canvas: off, width: r.width, height: r.height, dpr: window.devicePixelRatio || 1, options: cloneable(options), prefer: config.prefer }, [off]);
 
@@ -55,7 +56,7 @@ export class WorkerChart {
     };
     worker.addEventListener('message', this.onMessage);
     this.ro = new ResizeObserver(() => {
-      const b = container.getBoundingClientRect();
+      const b = layoutBox(container);
       this.send({ type: 'resize', width: b.width, height: b.height, dpr: window.devicePixelRatio || 1 });
     });
     this.ro.observe(container);
@@ -68,8 +69,8 @@ export class WorkerChart {
   }
 
   private move = (e: PointerEvent) => {
-    const r = this.canvas.getBoundingClientRect();
-    this.pending = { x: e.clientX - r.left, y: e.clientY - r.top };
+    const r = layoutBox(this.canvas);
+    this.pending = { x: (e.clientX - r.left) / r.sx, y: (e.clientY - r.top) / r.sy };
     // One pointer message per frame at most.
     if (!this.raf)
       this.raf = requestAnimationFrame(() => {

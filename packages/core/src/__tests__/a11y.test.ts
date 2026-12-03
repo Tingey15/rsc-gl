@@ -12,6 +12,7 @@ import { chordSeries, radarSeries, radialBarSeries, sunburstSeries } from '../se
 import { radialLineSeries } from '../series/radial-line';
 import { scatterSeries } from '../series/scatter';
 import { bulletSeries, funnelSeries, sankeySeries, treemapSeries, vennSeries } from '../series/standalone';
+import { waffleSeries } from '../series/waffle';
 import type { DescribeContext, NormalizeContext, ResolvedSeries, SeriesDefinition } from '../series/types';
 
 const f = getFormatter('en-US');
@@ -309,6 +310,7 @@ describe('chart summaries', () => {
       radialLineSeries,
       morphSeries,
       histogramSeries,
+      waffleSeries,
     ] as SeriesDefinition<any>[];
     for (const d of defs) {
       expect(typeof d.describeItem, d.type).toBe('function');

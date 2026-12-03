@@ -24,6 +24,8 @@ import {
 } from '@rsc-gl/react';
 import MorphDemo from '../demos/more/MorphDemo';
 import MorphSrc from '../demos/more/MorphDemo.tsx?raw';
+import WaffleMorphDemo from '../demos/waffle/WaffleMorphDemo';
+import WaffleMorphSrc from '../demos/waffle/WaffleMorphDemo.tsx?raw';
 import SvgExportDemo from '../demos/more/SvgExportDemo';
 import SvgExportSrc from '../demos/more/SvgExportDemo.tsx?raw';
 import DecimationDemo from '../demos/more/DecimationDemo';
@@ -37,6 +39,15 @@ export function MorphPage() {
     <Page title="Chart-type morphing" lede="The same data rendered as bars, horizontal bars, a pie, a donut or radial rings. Every item is a band with the same vertex count in every layout, so switching layouts interpolates the geometry: in the vertex shader on WebGPU and WebGL2, on the CPU with the D3 renderers.">
       <Demo title="MorphDemo.tsx" code={MorphSrc}>
         <MorphDemo />
+      </Demo>
+      <H2>Waffle layouts</H2>
+      <p>
+        A waffle keeps one keyed cell per unit of each category. One shared waffle, a waffle per category, unit columns, a half arc, a circle and clusters
+        place the same cells differently, so switching <code>layout</code> sends every cell along its own path to its new place, in fill order. Cells that
+        are not needed in the new layout (empty cells around the grid) shrink away, and new ones pop in.
+      </p>
+      <Demo title="WaffleMorphDemo.tsx" code={WaffleMorphSrc}>
+        <WaffleMorphDemo />
       </Demo>
     </Page>
   );

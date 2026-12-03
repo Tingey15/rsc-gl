@@ -80,7 +80,7 @@ chart.backend; // 'd3-svg'`}
         label="D3 renderer feature support"
         headers={['Feature', 'On D3', 'Details']}
         rows={[
-          { name: 'All 2D chart types', type: 'supported', description: 'Bars, lines, areas, scatter, pie, heatmap, candlestick, Gantt, waterfall, boxplot, histogram, funnel, treemap, sunburst, Sankey, chord, Venn, bullet, radar, radial, maps, small multiples.' },
+          { name: 'All 2D chart types', type: 'supported', description: 'Bars, lines, areas, scatter, pie, heatmap, candlestick, Gantt, waterfall, boxplot, histogram, waffle, funnel, treemap, sunburst, Sankey, chord, Venn, bullet, radar, radial, maps, small multiples.' },
           { name: 'Animation', type: 'supported', description: 'Enter / update / exit, staggering, loaders that turn into the chart, chart-type morphing, reduced-motion support.' },
           { name: 'Interaction', type: 'supported', description: 'Hover highlight and fade, tooltips, legend toggles, zoom and pan, marquee, crosshair, reference lines, annotations, toolbar.' },
           { name: 'Accessibility', type: 'supported', description: 'Keyboard navigation and focus ring, live announcements, generated description, data table, sonification. Marks are aria-hidden; the HTML layer carries the semantics, as on the GPU.' },

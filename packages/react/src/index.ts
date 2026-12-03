@@ -78,6 +78,7 @@ export {
   MapChart,
   MorphChart,
   RadialLineChart,
+  WaffleChart,
   type HistogramChartProps,
 } from './props/more-charts';
 export { autoPlugins } from './GLChart';
@@ -94,6 +95,10 @@ export {
   type MarqueeSelection,
   type MarqueeOptions,
   type MarqueeState,
+  type MarqueeCompareOptions,
+  type MarqueeComparison,
+  type MarqueeSeriesChange,
+  compareSelection,
   type ZoomPluginOptions,
   type MarqueePluginOptions,
   type CrosshairOptions,
@@ -216,5 +221,9 @@ export type {
   AxisGroupLevel,
   AxisThumbnailOptions,
   RadialLineSeriesOptions,
+  WaffleSeriesOptions,
+  WaffleLayout,
+  WaffleEnter,
+  WaffleOrigin,
   DataExportFormat,
 } from '@rsc-gl/core';

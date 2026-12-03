@@ -22,6 +22,8 @@ export type LoaderStyle = 'skeleton' | 'spinner' | 'orbit' | 'wave';
 export interface LoaderSeries {
   index: number;
   type: string;
+  /** The series' `layout` option, where the ghost depends on it (waffle arcs). */
+  layout?: string;
   css: string;
   rgba: RGBA4;
 }
@@ -68,8 +70,18 @@ const PER_ITEM = new Set([
   'waterfall',
   'candlestick',
   'bullet',
+  'waffle',
 ]);
-const ALWAYS_PER_ITEM = new Set(['heatmap', 'treemap', 'histogram2d', 'sankey', 'chord', 'map', 'venn']);
+const ALWAYS_PER_ITEM = new Set(['heatmap', 'treemap', 'histogram2d', 'sankey', 'chord', 'map', 'venn', 'waffle']);
+
+/** A 10 × 10 waffle grid fitted into the plot: the skeleton's ghost cells (a default grid sits right where the real cells will). */
+function waffleGhost(plot: Rect): { x: number; y: number; size: number; gap: number } {
+  const pitch = Math.min(plot.width, plot.height) / 10;
+  const gap = pitch < 4 ? 0 : clamp(pitch * 0.12, 0.5, 4);
+  const size = Math.max(0.5, Math.min((plot.width - gap * 9) / 10, (plot.height - gap * 9) / 10));
+  const w = size * 10 + gap * 9;
+  return { x: plot.x + (plot.width - w) / 2, y: plot.y + (plot.height - w) / 2, size, gap };
+}
 const profile = (u: number) => clamp(0.42 + 0.22 * Math.sin(u * 7.3 + 1.1) + 0.16 * Math.sin(u * 15.7 + 0.4) + 0.08 * Math.sin(u * 31 + 2), 0.12, 0.95);
 const shrink = (v: MorphBox, k: number): MorphBox => ({
   x: v.x + (v.width * (1 - k)) / 2,
@@ -134,7 +146,9 @@ function skeleton(inp: LoaderInput): LoaderFrame {
         ? 'points'
         : has(RADIAL_TYPES)
           ? 'radial'
-          : 'tiles';
+          : series.some((s) => s.type === 'waffle')
+            ? 'waffle'
+            : 'tiles';
   const tintA = dark ? 0.3 : 0.2;
   const neutral: RGBA4 = dark ? [1, 1, 1, 0.09] : [0, 0, 0, 0.07];
   const bySeries = new Map(series.map((s) => [s.index, s]));
@@ -215,6 +229,32 @@ function skeleton(inp: LoaderInput): LoaderFrame {
       g.arc(cx, cy, ringR * 0.66, 0, TAU, true);
       fill(rgbaCss(neutral));
     }
+    if (kind === 'waffle' && series.some((s) => s.type === 'waffle' && s.layout === 'arc')) {
+      // A ghost half ring of dots where the arc's cells will sit.
+      const R = Math.min(plot.width / 2, plot.height) * 0.94;
+      const acx = plot.x + plot.width / 2;
+      const acy = plot.y + (plot.height + R) / 2;
+      const rows = 5;
+      const dr = (R * 0.6) / rows;
+      for (let i = 0; i < rows; i++) {
+        const r = R * 0.4 + (i + 0.5) * dr;
+        const m = Math.max(2, Math.round((Math.PI * r) / dr));
+        for (let j = 0; j < m; j++) {
+          const a = Math.PI - (j / (m - 1)) * Math.PI;
+          g.beginPath();
+          g.arc(acx + r * Math.cos(a), acy - r * Math.sin(a), dr * 0.42, 0, TAU);
+          fill(rgbaCss(neutral));
+        }
+      }
+    } else if (kind === 'waffle') {
+      const w = waffleGhost(plot);
+      for (let r = 0; r < 10; r++)
+        for (let c = 0; c < 10; c++) {
+          g.beginPath();
+          g.roundRect(w.x + c * (w.size + w.gap), w.y + r * (w.size + w.gap), w.size, w.size, w.size * 0.2);
+          fill(rgbaCss(neutral));
+        }
+    }
     if (kind === 'tiles') {
       const cols = Math.round(clamp(plot.width / 60, 4, 10));
       const rows = Math.round(clamp(plot.height / 48, 3, 7));
@@ -274,12 +314,12 @@ function skeleton(inp: LoaderInput): LoaderFrame {
         slots: (items) => laneSlots(items, 1, () => 0, series.length <= 1),
         color: (si) => (perItem(si) ? neutral : tint(bySeries.get(si))),
         rectContext: (items) => columns(items, grows, horizontal, base),
-        // Bars: the column starts at the ghost bar's height here and rises or falls. Tiles and cells
-        // grow out from their centers.
+        // Bars: the column starts at the ghost bar's height here and rises or falls. Waffle cells fill in
+        // from their ghost cells; other tiles and cells grow out from their centers.
         rect: (v, si, _slot, ctx) => ({
           from: grows(si)
             ? scaledBar(v, barLen(horizontal ? v.y + v.height / 2 : v.x + v.width / 2), ctx as Map<number, number>, horizontal, base)
-            : shrink(v, 0.2),
+            : shrink(v, kind === 'waffle' ? 0.7 : 0.2),
         }),
         // Line markers ride their ghost curve; other points rise into place.
         point: (v, si) => ({

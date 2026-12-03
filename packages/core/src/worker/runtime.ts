@@ -8,7 +8,7 @@ import { RectMark, type RectAttrs } from '../marks/rect-mark';
 import { isOrdinal } from '../scales/scales';
 import { formatSeriesValue } from '../series/format-value';
 import type { LayoutContext, SeriesDefinition, SeriesRenderer } from '../series/types';
-import { resolveColor, withAlpha } from '../theme/colors';
+import { resolveColor, rgbaToCss, withAlpha } from '../theme/colors';
 import { getTheme, type ChartTheme } from '../theme/theme';
 import type { ChartOptions } from '../types';
 import type { FromWorker, ToWorker } from './protocol';
@@ -198,7 +198,7 @@ class WorkerRuntime implements WorkerChartApi {
       const xa = ctx.xAxis(s.xAxisId);
       const header = def?.coordinates === 'cartesian' && s.type !== 'scatter' && pt && xa ? xa.format(pt.x, 'tooltip') : undefined;
       this.highlight = [s.index, best.dataIndex, this.theme.fadeOpacity, 1];
-      this.post({ type: 'tooltip', tip: { x: best.anchor.x, y: best.anchor.y + this.titleH, header, label: s.label, value, color: s.colorCss } });
+      this.post({ type: 'tooltip', tip: { x: best.anchor.x, y: best.anchor.y + this.titleH, header, label: (s.type === 'pie' || s.type === 'waffle') && pt?.label ? pt.label : s.label, value, color: pt?.color ? rgbaToCss(pt.color) : s.colorCss } });
     } else this.leave(false);
     this.schedule();
   }

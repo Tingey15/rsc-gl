@@ -1,6 +1,7 @@
 import type { SvgNode } from '../svg/nodes';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import { EASING_ID, ease } from '../animation/easing';
+import { fitText } from '../components/fit-text';
 import { ArcMark, type ArcAttrs } from '../marks/arc-mark';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { MeshMark, hitTriangles, type MeshItem } from '../marks/mesh-mark';
@@ -20,8 +21,10 @@ export interface GeomLabel {
   baseline?: CanvasTextBaseline;
   /** CSS font weight / size override, e.g. '600 12px'. */
   font?: string;
-  /** Hide when wider than this (px). */
+  /** Hide when wider than this (px), or with `overflow: 'ellipsis'` cut to fit. */
   maxWidth?: number;
+  /** What a label wider than `maxWidth` does. Default 'hide'. */
+  overflow?: 'hide' | 'ellipsis';
   /** Paints a rounded badge behind the text. */
   background?: string;
 }
@@ -146,11 +149,15 @@ export abstract class GeomRenderer implements SeriesRenderer {
     g.globalAlpha = a;
     for (const l of this.labels) {
       g.font = `${l.font ?? `500 ${ctx.theme.fontSize}px`} ${ctx.theme.fontFamily}`;
-      if (l.maxWidth !== undefined && g.measureText(l.text).width > l.maxWidth) continue;
+      let text = l.text;
+      if (l.maxWidth !== undefined && g.measureText(text).width > l.maxWidth) {
+        text = l.overflow === 'ellipsis' ? fitText(g, text, l.maxWidth) : '';
+        if (!text) continue;
+      }
       g.textAlign = l.align ?? 'center';
       g.textBaseline = l.baseline ?? 'middle';
       if (l.background) {
-        const w = g.measureText(l.text).width + 10;
+        const w = g.measureText(text).width + 10;
         const h = ctx.theme.fontSize + 6;
         const x0 = l.align === 'left' ? l.x - 5 : l.align === 'right' ? l.x - w + 5 : l.x - w / 2;
         const y0 = l.baseline === 'top' ? l.y - 3 : l.baseline === 'bottom' ? l.y - h + 3 : l.y - h / 2;
@@ -160,7 +167,7 @@ export abstract class GeomRenderer implements SeriesRenderer {
         g.fill();
       }
       g.fillStyle = l.color ?? ctx.theme.textColor;
-      g.fillText(l.text, l.x, l.y);
+      g.fillText(text, l.x, l.y);
     }
     g.restore();
   }
@@ -185,9 +192,9 @@ export abstract class GeomRenderer implements SeriesRenderer {
   }
 
   hitTest(x: number, y: number, _ctx: LayoutContext, now: number): HitResult | null {
-    let best: HitResult | null = null;
-    // Last hit wins (drawn on top).
-    for (const h of this.hits) {
+    // The last hit drawn is on top: search from the end and stop at the first one under the pointer.
+    for (let i = this.hits.length - 1; i >= 0; i--) {
+      const h = this.hits[i];
       if (h.series.options.excludeFromInteraction || h.kind === 'anchor') continue;
       let inside = false;
       let distance = 0;
@@ -212,9 +219,9 @@ export abstract class GeomRenderer implements SeriesRenderer {
         distance = Math.hypot(x - h.cx, y - h.cy) - h.r;
         inside = distance <= 0;
       }
-      if (inside) best = { series: h.series, dataIndex: h.dataIndex, anchor: h.anchor, distance: Math.max(0, distance) };
+      if (inside) return { series: h.series, dataIndex: h.dataIndex, anchor: h.anchor, distance: Math.max(0, distance) };
     }
-    return best;
+    return null;
   }
 
   itemsAtIndex(index: number, value: unknown): TooltipItem[] {

@@ -783,6 +783,7 @@ function compile(props: ChartProps): Compiled {
         const cut = (s: string, n?: number) => (n && s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : s);
         legend = {
           position: p.position ?? 'bottom',
+          responsive: p.responsive,
           align: p.align,
           title: p.title,
           toggleable: !!p.isToggleable,
@@ -1258,7 +1259,6 @@ const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartP
   const [popover, setPopover] = useState<PopoverState | null>(null);
   const [actionBar, setActionBar] = useState<ActionBarState | null>(null);
   const engine = useRef<EngineChart | null>(null);
-  const lastPointer = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const hovered = useRef<{ markIndex: number; dataIndex?: number; datum: Datum } | null>(null);
   const { interactions } = compiled;
 
@@ -1299,9 +1299,8 @@ const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartP
   const anchorFor = (seriesId: string, dataIndex: number, event: Event) => {
     const anchor = engine.current?.anchorOf(seriesId, dataIndex);
     if (anchor) return anchor;
-    const host = engine.current?.plotEl.getBoundingClientRect();
     const pe = event as MouseEvent;
-    return host && typeof pe.clientX === 'number' ? { x: pe.clientX - host.left, y: pe.clientY - host.top } : lastPointer.current;
+    return engine.current && typeof pe.clientX === 'number' ? engine.current.clientToPlot(pe.clientX, pe.clientY) : { x: 0, y: 0 };
   };
   const openPopover = (item: { seriesId: string; dataIndex?: number; datum?: Datum }, config: ChartPopoverProps, event: Event) => {
     const dataIndex = item.dataIndex ?? 0;

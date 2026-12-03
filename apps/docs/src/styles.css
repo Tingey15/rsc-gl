@@ -57,8 +57,12 @@ code, pre { font-family: ui-monospace, monospace; }
 .version { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg-soft); border: 1px solid var(--border); padding: 1px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
 .topbar-spacer { flex: 1; }
 .search { width: 260px; max-width: 30vw; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); font: inherit; font-size: 14px; }
-.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.seg button { border: 0; background: transparent; color: var(--muted); padding: 5px 10px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+/* Segmented controls never wrap their labels; on narrow screens a long one scrolls sideways instead of being cut off. */
+.seg { display: inline-flex; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; overflow-x: auto; scrollbar-width: none; }
+.seg::-webkit-scrollbar { display: none; }
+/* Long groups (six or more choices) wrap onto a second row instead, so no choice hides off-screen. */
+.seg.seg-wrap { flex-wrap: wrap; overflow: visible; }
+.seg button { flex: none; white-space: nowrap; border: 0; background: transparent; color: var(--muted); padding: 5px 10px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .seg button[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-text); }
 .seg button:not([aria-pressed='true']):not(:disabled):hover { color: var(--text); }
 .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

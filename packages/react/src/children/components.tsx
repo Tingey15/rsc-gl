@@ -350,6 +350,8 @@ export interface ReferenceLineProps {
 
 export interface LegendProps {
   position?: 'top' | 'bottom' | 'left' | 'right';
+  /** A left or right legend moves below the chart while it is narrower than 480px (a number sets the width; false keeps it at the side). Default true. */
+  responsive?: boolean | number;
   align?: 'start' | 'middle' | 'end';
   title?: string;
   isToggleable?: boolean;

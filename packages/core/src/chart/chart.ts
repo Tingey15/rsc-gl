@@ -5,7 +5,7 @@ import { axisAnnotationBoxes, type AxisAnnotationBox } from '../components/axis-
 import { onImageLoad } from '../components/images';
 import { exportRows, serializeRows, type DataExportFormat, type TextExportFormat } from '../data/export';
 import { XLSX_MIME, toXlsx } from '../data/xlsx';
-import { LegendView } from '../components/legend';
+import { LegendView, legendBelow } from '../components/legend';
 import { injectStyles } from '../components/styles';
 import { TooltipView } from '../components/tooltip';
 import { RenderEngine, type Renderable, type RenderEngineOptions } from '../engine/render-engine';
@@ -30,9 +30,10 @@ import type {
   SeriesPoint,
   SeriesRenderer,
 } from '../series/types';
-import { resolveColor, resolvePalette, withAlpha } from '../theme/colors';
+import { resolveColor, resolvePalette, rgbaToCss, withAlpha } from '../theme/colors';
 import { getTheme, type ChartTheme } from '../theme/theme';
 import { withMorphSource, type MorphSource } from '../marks/morph-source';
+import { layoutBox } from './layout-box';
 import { loaderFrame, type LoaderFrame, type LoaderSeries } from './loaders';
 import type { ChartPlugin, PlotPoint } from './plugin';
 import { SvgContext } from '../svg/svg-context';
@@ -189,6 +190,10 @@ export class Chart implements Renderable {
   /** Options that affect HTML chrome (title, legend layout, theme); data updates leave it alone. */
   private chromeKey = '';
   private chromeDirty = true;
+  /** Width of the whole chart (plot plus legend and title), for the responsive legend. */
+  private rootWidth = 0;
+  /** A left or right legend currently moved below the plot because the chart is narrow. */
+  private legendNarrow = false;
   /** Text widths by font, reused across layouts (category axes can have thousands of labels). */
   private textWidths = new Map<string, number>();
   private textFont = '';
@@ -282,6 +287,7 @@ export class Chart implements Renderable {
     for (const p of this.plugins) p.attach?.(this);
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.plotEl);
+    this.resizeObserver.observe(this.root);
     this.engine.add(this);
     this.offImages = onImageLoad(() => this.engine.invalidate(this));
 
@@ -474,8 +480,10 @@ export class Chart implements Renderable {
    */
   async toCanvas(options: { pixelRatio?: number; background?: boolean } = {}): Promise<HTMLCanvasElement> {
     if (!this.surface && !this.vector) throw new Error('Chart is not rendered yet');
-    const rootRect = this.root.getBoundingClientRect();
-    const plotRect = this.plotEl.getBoundingClientRect();
+    // Layout pixels, also inside a CSS-transformed container.
+    const rootRect = layoutBox(this.root);
+    const plotRect = layoutBox(this.plotEl);
+    const at = (r: DOMRect) => ({ x: (r.left - rootRect.left) / rootRect.sx, y: (r.top - rootRect.top) / rootRect.sy, height: r.height / rootRect.sy });
     const screenDpr = this.dpr;
     const maxSide = this.device?.limits.maxTextureSize ?? 4096;
     const want = options.pixelRatio && options.pixelRatio > 0 ? options.pixelRatio : screenDpr;
@@ -489,8 +497,8 @@ export class Chart implements Renderable {
       g.fillStyle = this.options.backgroundColor && this.options.backgroundColor !== 'transparent' ? this.options.backgroundColor : this.theme.scheme === 'dark' ? '#1b1b1f' : '#ffffff';
       g.fillRect(0, 0, rootRect.width, rootRect.height);
     }
-    const ox = plotRect.left - rootRect.left;
-    const oy = plotRect.top - rootRect.top;
+    const ox = (plotRect.left - rootRect.left) / rootRect.sx;
+    const oy = (plotRect.top - rootRect.top) / rootRect.sy;
     // Render synchronously (at the export ratio) so the drawing buffer is valid for the copy.
     this.dpr = dpr;
     try {
@@ -506,23 +514,23 @@ export class Chart implements Renderable {
     // Title and legend (simplified re-draw of the HTML chrome).
     g.fillStyle = this.theme.textColor;
     g.textBaseline = 'top';
-    const tr = this.titleEl.getBoundingClientRect();
+    const tr = at(this.titleEl.getBoundingClientRect());
     if (this.titleEl.textContent) {
       g.font = `700 ${this.theme.titleFontSize}px ${this.theme.fontFamily}`;
-      g.fillText(this.titleEl.querySelector('.rgl-title-main')?.textContent ?? '', tr.left - rootRect.left + 8, tr.top - rootRect.top + 2);
+      g.fillText(this.titleEl.querySelector('.rgl-title-main')?.textContent ?? '', tr.x + 8, tr.y + 2);
     }
     g.font = `${this.theme.fontSize}px ${this.theme.fontFamily}`;
     this.legend.el.querySelectorAll<HTMLElement>('.rgl-legend-item').forEach((node) => {
-      const r = node.getBoundingClientRect();
+      const r = at(node.getBoundingClientRect());
       const e = this.legendEntries.find((x) => (this.legendOptions().labels?.[x.id] ?? x.label) === node.textContent);
       g.globalAlpha = node.hasAttribute('data-hidden') ? 0.38 : 1;
       g.fillStyle = e?.color ?? this.theme.textColor;
       g.beginPath();
-      g.roundRect(r.left - rootRect.left + 4, r.top - rootRect.top + r.height / 2 - 6, 12, 12, 3);
+      g.roundRect(r.x + 4, r.y + r.height / 2 - 6, 12, 12, 3);
       g.fill();
       g.fillStyle = this.theme.textColor;
       g.textBaseline = 'middle';
-      g.fillText(node.textContent ?? '', r.left - rootRect.left + 22, r.top - rootRect.top + r.height / 2);
+      g.fillText(node.textContent ?? '', r.x + 22, r.y + r.height / 2);
     });
     g.globalAlpha = 1;
     return out;
@@ -537,12 +545,13 @@ export class Chart implements Renderable {
     const ctx = this.ctx;
     if (!ctx) throw new Error('Chart is not rendered yet');
     const now = performance.now() + 1e6;
-    const rootRect = this.root.getBoundingClientRect();
-    const plotRect = this.plotEl.getBoundingClientRect();
+    // Layout pixels, also inside a CSS-transformed container.
+    const rootRect = layoutBox(this.root);
+    const plotRect = layoutBox(this.plotEl);
     const W = Math.round(rootRect.width);
     const H = Math.round(rootRect.height);
-    const ox = plotRect.left - rootRect.left;
-    const oy = plotRect.top - rootRect.top;
+    const ox = (plotRect.left - rootRect.left) / rootRect.sx;
+    const oy = (plotRect.top - rootRect.top) / rootRect.sy;
     const t = this.theme;
     const bg = this.options.backgroundColor && this.options.backgroundColor !== 'transparent' ? this.options.backgroundColor : t.scheme === 'dark' ? '#1b1b1f' : '#ffffff';
     const parts: string[] = options.background === false ? [] : [`<rect width="${W}" height="${H}" fill="${xml(bg)}"/>`];
@@ -567,8 +576,8 @@ export class Chart implements Renderable {
       const r = node.getBoundingClientRect();
       const label = node.querySelector('.rgl-legend-label')?.textContent ?? '';
       const e = this.legendEntries.find((x) => (this.legendOptions().labels?.[x.id] ?? x.label) === label);
-      const x = r.left - rootRect.left + 4;
-      const y = r.top - rootRect.top + r.height / 2;
+      const x = (r.left - rootRect.left) / rootRect.sx + 4;
+      const y = (r.top - rootRect.top + r.height / 2) / rootRect.sy;
       const op = node.hasAttribute('data-hidden') ? ' opacity="0.38"' : '';
       parts.push(`<g${op}><rect x="${x.toFixed(1)}" y="${(y - 6).toFixed(1)}" width="12" height="12" rx="3" fill="${xml(e?.color ?? t.textColor)}"/><text x="${(x + 18).toFixed(1)}" y="${y.toFixed(1)}" dominant-baseline="central" font-family="${xml(t.fontFamily)}" font-size="${t.fontSize}" fill="${xml(t.textColor)}">${xml(label)}</text></g>`);
     });
@@ -588,6 +597,18 @@ export class Chart implements Renderable {
     a.download = `${fileName ?? title ?? 'chart_export'}.png`;
     a.href = url;
     a.click();
+  }
+
+  /**
+   * Plays the entrance animation again with the current data and options: the marks are rebuilt from scratch, as on
+   * the first render. Nothing else about the chart (options, zoom, hidden series, selection) changes.
+   */
+  replay(): void {
+    if (this.destroyed || !this.device) return;
+    for (const r of this.renderers.values()) r.destroy();
+    this.renderers.clear();
+    this.firstRender = true;
+    this.relayout(true);
   }
 
   destroy(): void {
@@ -621,7 +642,10 @@ export class Chart implements Renderable {
     this.root.dataset.renderer = device.type;
     this.grid = new RectMark(device);
     this.axisHighlight = new RectMark(device);
-    const r = this.plotEl.getBoundingClientRect();
+    // First layout read: where a side legend goes depends on the chart's width, and the plot's size on that.
+    this.rootWidth = layoutBox(this.root).width;
+    if (this.updateLegendNarrow()) this.applyChrome(true);
+    const r = layoutBox(this.plotEl);
     this.width = r.width;
     this.height = r.height;
     this.dpr = window.devicePixelRatio || 1;
@@ -645,9 +669,19 @@ export class Chart implements Renderable {
 
   /* ------------------------------------------------------------------ chrome */
 
+  /** The legend options in effect: a left or right legend moves to the bottom while the chart is narrow. */
   private legendOptions(): LegendOptions {
     const l = this.options.legend;
-    return typeof l === 'object' ? l : {};
+    const o = typeof l === 'object' ? l : {};
+    return this.legendNarrow && (o.position === 'left' || o.position === 'right') ? { ...o, position: 'bottom' } : o;
+  }
+
+  /** Recomputes whether a side legend should sit below the plot; true when that changed. */
+  private updateLegendNarrow(): boolean {
+    const narrow = legendBelow(this.options.legend, this.rootWidth);
+    if (narrow === this.legendNarrow) return false;
+    this.legendNarrow = narrow;
+    return true;
   }
 
   private tooltipOptions(): TooltipOptions {
@@ -657,7 +691,8 @@ export class Chart implements Renderable {
 
   private applyChrome(force = true): void {
     const o = this.options;
-    const key = JSON.stringify([o.colorScheme, o.theme, o.locale, o.backgroundColor, o.title, o.legend, o.loading, o.loadingText]);
+    this.updateLegendNarrow();
+    const key = JSON.stringify([o.colorScheme, o.theme, o.locale, o.backgroundColor, o.title, o.legend, o.loading, o.loadingText, this.legendNarrow]);
     if (!force && key === this.chromeKey) return;
     this.chromeKey = key;
     this.chromeDirty = true;
@@ -734,11 +769,11 @@ export class Chart implements Renderable {
   private chooseLoaderSeries(all: ResolvedSeries[]): void {
     const vis = all.filter((s) => !this.hidden.has(s.id));
     if (vis.length) {
-      this.loaderSeries = vis.slice(0, 8).map((s) => ({ index: s.index, type: s.type, css: s.colorCss, rgba: s.color }));
+      this.loaderSeries = vis.slice(0, 8).map((s) => ({ index: s.index, type: s.type, layout: (s.options as { layout?: string }).layout, css: s.colorCss, rgba: s.color }));
       return;
     }
     const pal = resolvePalette(this.options.colors, this.theme.scheme);
-    this.loaderSeries = this.options.series.slice(0, 8).map((so, i) => ({ index: i, type: so.type, css: pal[i % pal.length], rgba: resolveColor(pal[i % pal.length], this.theme.scheme) }));
+    this.loaderSeries = this.options.series.slice(0, 8).map((so, i) => ({ index: i, type: so.type, layout: (so as { layout?: string }).layout, css: pal[i % pal.length], rgba: resolveColor(pal[i % pal.length], this.theme.scheme) }));
   }
 
   /**
@@ -819,7 +854,17 @@ export class Chart implements Renderable {
   /* ------------------------------------------------------------------ layout */
 
   private handleResize(): void {
-    const r = this.plotEl.getBoundingClientRect();
+    // A narrow chart moves a side legend below the plot. The chart's own width does not depend on where the
+    // legend sits, so this cannot flip back and forth.
+    this.rootWidth = layoutBox(this.root).width;
+    if (this.updateLegendNarrow()) {
+      // relayout moves the legend's entries and then measures the plot (the chrome changed).
+      this.dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      this.applyChrome(true);
+      this.relayout(false);
+      return;
+    }
+    const r = layoutBox(this.plotEl);
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const changed = r.width !== this.width || r.height !== this.height || dpr !== this.dpr;
     this.width = r.width;
@@ -885,7 +930,7 @@ export class Chart implements Renderable {
     this.legendEntries = [];
     for (const [type, list] of byType) {
       const def = this.defs.get(type)!;
-      if (def.legendEntries) this.legendEntries.push(...def.legendEntries(list as never));
+      if (def.legendEntries) this.legendEntries.push(...def.legendEntries(list as never, this.formatter));
       else
         for (const s of list)
           this.legendEntries.push({ id: s.id, label: s.label, color: s.colorCss, shape: s.legendShape, dash: s.dash, seriesIndex: s.index });
@@ -901,7 +946,7 @@ export class Chart implements Renderable {
     const legendChanged = this.legend.update(this.legendEntries, this.legendOptions(), this.hidden);
     // Reading layout forces a synchronous reflow: only do it when the chrome around the plot changed.
     if (legendChanged || this.chromeDirty || this.firstRender) {
-      const pr = this.plotEl.getBoundingClientRect();
+      const pr = layoutBox(this.plotEl);
       if (pr.width > 0 && pr.height > 0) {
         this.width = pr.width;
         this.height = pr.height;
@@ -979,6 +1024,7 @@ export class Chart implements Renderable {
       } else this.spinner = null;
     }
     let transition = this.transition(animate || this.firstRender || replayEntrance || !!morphFrom);
+    let retarget = false;
     if (override && !this.firstRender) {
       transition = prefersReducedMotion() || this.options.animation === false ? { ...override, duration: 0 } : override;
       this.activeTransition = transition;
@@ -986,6 +1032,7 @@ export class Chart implements Renderable {
     } else if (!animate && !this.firstRender && now < this.transitionEnd) {
       // Resized mid-transition: retarget over the remaining time instead of snapping to the end.
       transition = { ...this.activeTransition, duration: this.transitionEnd - now, stagger: 0 };
+      retarget = true;
     } else if (transition.duration > 0) {
       this.activeTransition = transition;
       // Entrances run a little longer (pie sweeps, line reveals).
@@ -1009,6 +1056,7 @@ export class Chart implements Renderable {
       transition,
       firstRender: this.firstRender,
       enterAnimation: (this.firstRender || replayEntrance) && !morphFrom && anim.enter !== false && transition.duration > 0,
+      retarget,
       theme: this.theme,
       scheme,
       formatter: this.formatter,
@@ -1418,13 +1466,16 @@ export class Chart implements Renderable {
       const r = this.renderers.get(s.type);
       const now = performance.now();
       const ok: number[] = [];
-      for (let i = 0; i < n; i++) {
+      // The series' own visiting order (as drawn), else data order.
+      const order = this.defs.get(s.type)?.navOrder?.(s as never) ?? null;
+      for (let k = 0; k < (order ? order.length : n); k++) {
+        const i = order ? order[k] : k;
         const pt = pointAt(s, i);
         if (!pt || pt.datum?.__hidden) continue;
         if (r?.itemAnchor && !r.itemAnchor(s.id, pt.index, now)) continue;
         ok.push(i);
       }
-      list = ok.length === n ? null : ok;
+      list = ok.length === n && !order ? null : ok;
     }
     this.navCache.set(s.id, list);
     return list;
@@ -1791,8 +1842,13 @@ export class Chart implements Renderable {
   }
 
   private localPoint(e: { clientX: number; clientY: number }) {
-    const r = this.plotEl.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    return this.clientToPlot(e.clientX, e.clientY);
+  }
+
+  /** A screen point (e.g. a pointer event's clientX / clientY) in plot pixels, also inside CSS-transformed containers. */
+  clientToPlot(clientX: number, clientY: number): { x: number; y: number } {
+    const r = layoutBox(this.plotEl);
+    return { x: (clientX - r.left) / r.sx, y: (clientY - r.top) / r.sy };
   }
 
   private bindEvents(): void {
@@ -2191,11 +2247,12 @@ export class Chart implements Renderable {
           markIndex: s.markIndex,
           seriesLabel: s.label,
           dataIndex: hit.dataIndex,
-          color: pt?.color ? `rgba(${pt.color.map((c, i) => (i < 3 ? Math.round(c * 255) : c)).join(',')})` : s.colorCss,
+          color: pt?.color ? rgbaToCss(pt.color) : s.colorCss,
           value,
           formattedValue: formatted,
           datum: pt?.datum,
-          label: s.type === 'pie' ? pt?.label : undefined,
+          // Category charts name the slice or cell group, not the series.
+          label: s.type === 'pie' || s.type === 'waffle' ? pt?.label : undefined,
         },
       ],
       x: at.x,
@@ -2252,6 +2309,11 @@ export class Chart implements Renderable {
     const rankOf = (i: number, pos: number) => {
       const l = this.navList(vis[i]);
       if (!l) return pos;
+      // A series' own order is not sorted by position: look the position up.
+      if (this.defs.get(vis[i].type)?.navOrder) {
+        const at = l.indexOf(pos);
+        return at >= 0 ? at : 0;
+      }
       let lo = 0;
       let hi = l.length;
       while (lo < hi) {

@@ -66,7 +66,7 @@ export function buildScene(input: SceneInput): Scene {
   const legend: LegendEntry[] = [];
   for (const [type, list] of byType) {
     const def = defs.get(type)!;
-    if (def.legendEntries) legend.push(...def.legendEntries(list as never));
+    if (def.legendEntries) legend.push(...def.legendEntries(list as never, input.formatter));
     else for (const s of list) legend.push({ id: s.id, label: s.label, color: s.colorCss, shape: s.legendShape, dash: s.dash, seriesIndex: s.index });
   }
 

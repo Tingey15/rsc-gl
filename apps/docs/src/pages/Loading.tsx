@@ -26,10 +26,13 @@ export function LoadingPage() {
           <b>Heatmaps, treemaps, candles and boxplots:</b> tiles and cells grow out from their centers in a sweep across the chart.
         </li>
         <li>
+          <b>Waffles:</b> the skeleton is a ghost waffle. Each cell fills in from the ghost cell under it, in a sweep across the grid.
+        </li>
+        <li>
           <b>Flows and funnels:</b> unfold from their center line. <b>Scatter:</b> points rise into place.
         </li>
       </ul>
-      <Demo title="LoadingMorph.tsx" code={LoadingMorphSrc}>
+      <Demo title="LoadingMorph.tsx" code={LoadingMorphSrc} replayMode="remount">
         <LoadingMorph />
       </Demo>
       <H2>Spinner, orbit and wave</H2>
@@ -40,7 +43,8 @@ export function LoadingPage() {
       <ul>
         <li>
           <b>Spinner:</b> colored arcs, one per series, turning together. Each arc straightens into a level stroke, then stretches into its line. Bars peel off
-          as beads, sweep down onto the baseline and rise. Slices are cut from the arcs and swell into place. Points fan out sideways, then settle.
+          as beads, sweep down onto the baseline and rise. Slices are cut from the arcs and swell into place. Points fan out sideways, then settle. Waffle
+          cells grow out of beads cut from the arcs, one category per arc color.
         </li>
         <li>
           <b>Orbit:</b> comets circling the center, one per series, with companions. A line unfurls from its comet&apos;s trail as the comet carries on along
@@ -51,7 +55,7 @@ export function LoadingPage() {
           it, and slices bloom from dots along it.
         </li>
       </ul>
-      <Demo title="LoadingMorph.tsx" code={LoadingMorphSrc}>
+      <Demo title="LoadingMorph.tsx" code={LoadingMorphSrc} replayMode="remount">
         <LoadingMorph styles={['spinner', 'orbit', 'wave']} />
       </Demo>
       <H2>Usage</H2>

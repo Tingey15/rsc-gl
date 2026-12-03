@@ -16,6 +16,8 @@ import Palettes from '../demos/misc/Palettes';
 import PalettesSrc from '../demos/misc/Palettes.tsx?raw';
 import CustomTooltip from '../demos/misc/CustomTooltip';
 import CustomTooltipSrc from '../demos/misc/CustomTooltip.tsx?raw';
+import WaffleEntrancesDemo from '../demos/waffle/WaffleEntrancesDemo';
+import WaffleEntrancesSrc from '../demos/waffle/WaffleEntrancesDemo.tsx?raw';
 import TimeSeries from '../demos/lines/TimeSeries';
 import MillionPoints from '../demos/scatter/MillionPoints';
 import ComposableBars from '../demos/bars/ComposableBars';
@@ -37,6 +39,15 @@ export function AnimationPage() {
       <Demo title="AnimatedUpdates.tsx" code={AnimatedUpdatesSrc}>
         <AnimatedUpdates />
       </Demo>
+      <H2>Custom entrances: waffles</H2>
+      <p>
+        A series can set the order its items animate in. Waffles use this for eight entrances of their own (cascade, random, radial, diagonal, spiral, rain,
+        category and fade) and two update styles: cells that flow to their new places, or cells that recolor in place in fill order. The order is a per-item
+        delay uploaded with the instance, so the GPU still interpolates every cell with one progress uniform. See <a href={withBase('/charts/waffle')}>Waffle</a>.
+      </p>
+      <Demo title="WaffleEntrancesDemo.tsx" code={WaffleEntrancesSrc}>
+        <WaffleEntrancesDemo />
+      </Demo>
       <H2>Options</H2>
       <PropsTable
         rows={[
@@ -45,6 +56,9 @@ export function AnimationPage() {
           { name: 'stagger', type: 'number (0..1)', default: '0', description: 'Fraction of the duration spread across items in order.' },
           { name: 'enter', type: 'boolean', default: 'true', description: 'Initial draw-in (grow, sweep, reveal).' },
           { name: 'skipAnimation', type: 'boolean', description: 'Props-API shorthand for `animation: false`.' },
+          { name: 'series.enterAnimation (waffle)', type: "'cascade' | 'random' | 'radial' | 'diagonal' | 'spiral' | 'rain' | 'category' | 'fade' | 'none'", default: "'cascade'", description: 'Order and motion of the cells entering.' },
+          { name: 'series.updateAnimation (waffle)', type: "'flow' | 'recolor'", default: "'flow'", description: 'Data changes move cells to their new places, or recolor them in place.' },
+          { name: 'series.animation (waffle)', type: 'boolean | { duration, easing, stagger }', description: "The series' own timing over the chart's." },
         ]}
       />
       <Callout>
@@ -103,7 +117,8 @@ export function LegendTooltipPage() {
       <H2>Legend</H2>
       <p>
         Click entries to toggle series (hidden series animate out, and axes rescale), and hover to highlight. Entries are buttons with{' '}
-        <code>aria-pressed</code>.
+        <code>aria-pressed</code>. A legend at the left or right moves below the plot when the chart is narrower than 480px (on a phone, say) and
+        back when it widens; <code>responsive</code> changes that width or turns it off.
       </p>
       <Demo>
         <BarChart
@@ -121,6 +136,12 @@ export function LegendTooltipPage() {
       <PropsTable
         rows={[
           { name: 'position', type: "'top' | 'bottom' | 'left' | 'right'", default: "'bottom'", description: 'Placement around the plot.' },
+          {
+            name: 'responsive',
+            type: 'boolean | number',
+            default: 'true',
+            description: 'A left or right legend moves below the plot while the chart is narrower than 480px. A number sets that width in px; false keeps the legend at the side.',
+          },
           { name: 'align', type: "'start' | 'middle' | 'end'", default: "'middle'", description: 'Alignment for horizontal legends.' },
           { name: 'toggleable', type: 'boolean', default: 'true', description: 'Click toggles series visibility.' },
           { name: 'highlight', type: 'boolean', default: 'true', description: 'Hover highlights the series.' },
@@ -355,7 +376,7 @@ export function ChildrenApiPage() {
           },
           {
             name: '<Legend>',
-            type: 'position, title, isToggleable, highlight, legendLabels, descriptions, hiddenEntries, defaultHiddenSeries, labelLimit, onClick, onMouseOver, onMouseOut',
+            type: 'position, responsive, title, isToggleable, highlight, legendLabels, descriptions, hiddenEntries, defaultHiddenSeries, labelLimit, onClick, onMouseOver, onMouseOut',
             description: 'HTML legend.',
           },
           { name: '<ChartTooltip>', type: '(datum) => ReactNode; highlightBy; excludeDataKeys', description: 'React tooltip content for its mark (alias: <ChartInspect>).' },

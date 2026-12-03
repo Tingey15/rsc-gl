@@ -15,6 +15,7 @@ import {
   ScatterChart,
   SunburstChart,
   TreemapChart,
+  WaffleChart,
   WaterfallChart,
 } from '@rsc-gl/react';
 import { rng } from '../data';
@@ -294,6 +295,14 @@ const CARDS: Card[] = [
         children: [{ name: 'Web', children: ['Search', 'Ads'].map(leaf) }, { name: 'App', children: ['iOS', 'Android'].map(leaf) }, leaf('Email')],
       };
       return <SunburstChart height={H} loading={loading} loadingStyle={ls} animation={anim} colorScheme={scheme} hideLegend series={[{ root }]} />;
+    },
+  },
+  {
+    title: 'Waffle',
+    render: ({ loading, seed, scheme, anim, ls }) => {
+      const r = rng(seed + 61);
+      const data = ['Phone', 'Desktop', 'Tablet'].map((label, i) => ({ label, value: Math.round(15 + r() * (45 - i * 10)) }));
+      return <WaffleChart height={H} loading={loading} loadingStyle={ls} animation={anim} colorScheme={scheme} hideLegend series={[{ data }]} />;
     },
   },
   {

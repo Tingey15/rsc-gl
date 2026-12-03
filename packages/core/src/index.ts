@@ -43,6 +43,7 @@ export { funnelSeries, treemapSeries, sankeySeries, vennSeries, bulletSeries } f
 export { radarSeries, sunburstSeries, chordSeries, radialBarSeries } from './series/polar';
 export { mapSeries } from './series/map';
 export { morphSeries, type MorphSeriesOptions } from './series/morph';
+export { waffleSeries, waffleAllocation, waffleCounts, waffleArcRows, type WaffleSeriesOptions, type WaffleLayout, type WaffleEnter, type WaffleOrigin, type WaffleAllocation } from './series/waffle';
 export { GeomRenderer, type GeomOutput, type GeomHit, type GeomLabel, type GeomLine } from './series/geom-renderer';
 export { MeshMark, fan, strip, hitTriangles, type MeshItem } from './marks/mesh-mark';
 export * from './types-extra';

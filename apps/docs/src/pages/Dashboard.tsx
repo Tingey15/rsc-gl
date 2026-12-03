@@ -30,7 +30,7 @@ export function DashboardPage() {
   return (
     <Page
       title="Demo dashboard"
-      lede="Fourteen charts and four KPI tiles on one page, all drawn by one shared GPU device (or, with a D3 renderer, as SVG or on 2D canvases). The filters re-aggregate every chart with animated updates, Live streams a new period every 1.5 seconds, and Export produces a crisp vector SVG, a PNG at 2×, 3× or 4×, or print-ready PDF pages that never split a chart."
+      lede="Fifteen charts and four KPI tiles on one page, all drawn by one shared GPU device (or, with a D3 renderer, as SVG or on 2D canvases). The filters re-aggregate every chart with animated updates, Live streams a new period every 1.5 seconds, and Export produces a crisp vector SVG, a PNG at 2×, 3× or 4×, or print-ready PDF pages that never split a chart."
     >
       <Demo title="DashboardDemo.tsx" replayable={false} code={DashboardSrc}>
         <DashboardDemo />

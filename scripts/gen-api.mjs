@@ -22,6 +22,7 @@ const SOURCES = [
   ['react', 'packages/react/src/props/charts.tsx'],
   ['core', 'packages/core/src/plugins/toolbar.ts'],
   ['core', 'packages/core/src/series/radial-line.ts'],
+  ['core', 'packages/core/src/series/waffle.ts'],
   ['core', 'packages/core/src/svg/ssr.ts'],
   ['core', 'packages/core/src/worker/runtime.ts'],
   ['core', 'packages/core/src/worker/host.ts'],

@@ -1,12 +1,14 @@
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import type { Chart } from '../chart/chart';
 import type { ChartPlugin, PlotPoint } from '../chart/plugin';
-import type { ResolvedAxis as AxisLayout } from '../series/types';
+import { fitText } from '../components/fit-text';
+import type { LayoutContext, ResolvedAxis as AxisLayout, ResolvedSeries, SeriesPoint } from '../series/types';
 import type { FrameState } from '../marks/instance-mark';
 import { RectMark } from '../marks/rect-mark';
+import { formatSeriesValue } from '../series/format-value';
 import { isOrdinal, type DomainValue } from '../scales/scales';
 import { resolveColor, rgbaToCss, withAlpha } from '../theme/colors';
-import type { Datum } from '../types';
+import type { ColorInput, Datum } from '../types';
 
 export interface MarqueeSelection {
   /** Selected x range (numbers for continuous axes, categories for ordinal axes). */
@@ -24,6 +26,74 @@ export interface MarqueeState {
   /** True while dragging; false for a selection kept after release. */
   active: boolean;
   selection: MarqueeSelection | null;
+  /** Change across the selection, per series (when `compare` is on). */
+  comparison?: MarqueeComparison | null;
+}
+
+/** Change of one series across a marquee selection. */
+export interface MarqueeSeriesChange {
+  seriesId: string;
+  label: string;
+  /** CSS color of the series. */
+  color: string;
+  /** The compared points: first and last in the selection ('ends'), or lowest and highest ('extremes'). */
+  from: { x: DomainValue; y: number; dataIndex: number };
+  to: { x: DomainValue; y: number; dataIndex: number };
+  /** `to.y - from.y`. */
+  change: number;
+  /** Change relative to `from.y` (0.05 = 5%); null when `from.y` is 0. */
+  percent: number | null;
+  direction: 'up' | 'down' | 'flat';
+  /** Whether the change is good news (an increase, or a decrease with `invert`). Null when flat. */
+  favorable: boolean | null;
+  /** Statistics over every point in the selection. */
+  min: number;
+  max: number;
+  mean: number;
+  count: number;
+  /** Formatted pieces, as the badge shows them. */
+  text: { from: string; to: string; change: string; percent: string; fromX: string; toX: string; min: string; max: string; mean: string };
+}
+
+/** What a marquee selection changed: one entry per compared series, and a sentence for screen readers. */
+export interface MarqueeComparison {
+  /** Selected x range (as in the selection). */
+  x: [DomainValue, DomainValue];
+  /** First and last selected point across the compared series, formatted (the badge header). */
+  span: { from: string; to: string };
+  series: MarqueeSeriesChange[];
+  /** "Jan 5 to Feb 3. Market value up 7.7 (+6.85%), from 112.4 to 120.1." */
+  text: string;
+}
+
+export interface MarqueeCompareOptions {
+  /** Ids of the series to compare. Default: every visible series with at least two points in the selection. */
+  series?: string[];
+  /**
+   * Compare the first and last point in the selection (default), or its lowest and highest point, in time order
+   * (on ties, the first lowest and the first highest).
+   */
+  between?: 'ends' | 'extremes';
+  /** Rows in the badge (more series are still reported by `onCompare`; rows that don't fit the plot's height are summarized). Default 4. */
+  maxSeries?: number;
+  /** Colors for good news, bad news and no change. Default: a green and a red with readable contrast in light and dark themes. */
+  upColor?: ColorInput;
+  downColor?: ColorInput;
+  flatColor?: ColorInput;
+  /** A decrease is good news (costs, latency): swaps the up and down colors. `true` for every series, or the ids of the series it applies to. Default false. */
+  invert?: boolean | string[];
+  /** Show the % change. Default true. */
+  percent?: boolean;
+  /** Add the lowest, highest and average value over the selection. Default false. */
+  stats?: boolean;
+  /** Mark the compared points and join them with a dashed line. Default true. */
+  markers?: boolean;
+  /** Where the badge sits in the plot. Default 'top'. */
+  position?: 'top' | 'bottom';
+  /** Formats values and changes (default: the series' tooltip format). */
+  format?: (value: number, seriesId: string) => string;
+  /** Announce the result to screen readers when a drag ends. Default true. */
+  announce?: boolean;
 }
 
 export interface MarqueeOptions {
@@ -37,9 +107,9 @@ export interface MarqueeOptions {
   modifier?: 'none' | 'shift';
   /** Keep the selection after release ('select' action). Default true. */
   persist?: boolean;
-  /** Draw the selection rectangle. Default true. */
+  /** Draw the selection rectangle and its edge labels. Default true. A `compare` badge still shows when this is false. */
   overlay?: boolean;
-  /** Value badges at the selection edges. Default true. */
+  /** Value badges at the selection edges. Default true, or false when `compare` is on. */
   labels?: boolean;
   /** Hide tooltips while dragging. Default true. */
   preventTooltip?: boolean;
@@ -53,12 +123,175 @@ export interface MarqueeOptions {
   onMarquee?: (state: MarqueeState | null) => void;
   /** Called when a drag finishes, with the selection (null when cleared). */
   onMarqueeEnd?: (selection: MarqueeSelection | null) => void;
+  /**
+   * Ready-made comparison: a badge with the values at both ends of the selection, the change and the % change
+   * (green up, red down), markers on the compared points, and a screen-reader announcement. Edge badges
+   * (`labels`) default to off when it is on.
+   */
+  compare?: boolean | MarqueeCompareOptions;
+  /** Called with the comparison whenever it changes (null when cleared). Requires `compare`. */
+  onCompare?: (comparison: MarqueeComparison | null) => void;
 }
 
 export interface MarqueePluginOptions extends MarqueeOptions {
   /** @deprecated use `action: 'zoom'`. */
   zoomOnRelease?: boolean;
+  /** Reads options that may change after the plugin is created (hosts that re-render, e.g. React). */
+  current?: () => MarqueeOptions | undefined;
 }
+
+/**
+ * Maps a series' points to plot pixels (category center on band axes; the top of a stacked segment). Axes are
+ * looked up once per series; null when the series has no axes.
+ */
+function projector(ctx: LayoutContext, s: ResolvedSeries): ((p: SeriesPoint) => { x: number; y: number } | null) | null {
+  const sx = ctx.xAxis(s.xAxisId);
+  const sy = ctx.yAxis(s.yAxisId);
+  if (!sx || !sy) return null;
+  const horizontal = (s.options as { layout?: string }).layout === 'horizontal';
+  const cat = horizontal ? sy : sx;
+  const val = horizontal ? sx : sy;
+  const half = cat.scale.bandwidth() / 2;
+  return (p) => {
+    if (p.y === null || p.y === undefined) return null;
+    const c = cat.scale.map(p.x) + half;
+    const v = val.scale.map(p.y1 ?? p.y);
+    const out = horizontal ? { x: v, y: c } : { x: c, y: v };
+    return Number.isFinite(out.x) && Number.isFinite(out.y) ? out : null;
+  };
+}
+
+/**
+ * The change across a selection for each series: values at its ends (or its extremes), the difference, the
+ * % change and simple statistics. Used by the marquee's `compare` badge; call it yourself for custom overlays.
+ */
+export function compareSelection(chart: Chart, selection: MarqueeSelection | null, options: MarqueeCompareOptions = {}): MarqueeComparison | null {
+  const ctx = chart.layoutContext;
+  if (!selection || !ctx) return null;
+  const f = ctx.formatter;
+  const bySeries = new Map<string, { s: ResolvedSeries; pts: SeriesPoint[] }>();
+  const series = new Map(chart.resolvedSeries.map((s) => [s.id, s]));
+  for (const it of selection.items) {
+    if (options.series && !options.series.includes(it.seriesId)) continue;
+    const s = series.get(it.seriesId);
+    if (!s || s.hidden) continue;
+    const p = pointAt(s, it.dataIndex);
+    if (!p || p.y === null || !Number.isFinite(p.y)) continue;
+    let e = bySeries.get(s.id);
+    if (!e) bySeries.set(s.id, (e = { s, pts: [] }));
+    e.pts.push(p);
+  }
+  const fmtX = (s: ResolvedSeries, x: DomainValue) => {
+    const a = categoryAxis(ctx, s);
+    return a ? a.format(x, 'tooltip') : String(x);
+  };
+  const out: MarqueeSeriesChange[] = [];
+  /** Earliest and latest selected point over all compared series (the header's range). */
+  let spanFrom: { order: number; text: string } | null = null;
+  let spanTo: { order: number; text: string } | null = null;
+  for (const { s, pts } of bySeries.values()) {
+    if (pts.length < 2) continue;
+    // Points in x order (category order on band axes: where the axis puts them, not the row order). Line, area
+    // and bar points usually arrive sorted already.
+    const axis = categoryAxis(ctx, s);
+    const ordinal = isOrdinal(axis?.scaleType ?? 'linear');
+    const orderOf = (p: SeriesPoint) => {
+      if (!ordinal || !axis) return Number(p.x);
+      const at = axis.scale.map(p.x);
+      return Number.isFinite(at) ? at : p.index;
+    };
+    const before = (a: SeriesPoint, b: SeriesPoint) => orderOf(a) - orderOf(b) || a.index - b.index;
+    let inOrder = true;
+    for (let i = 1; i < pts.length && inOrder; i++) inOrder = before(pts[i - 1], pts[i]) <= 0;
+    const sorted = inOrder ? pts : [...pts].sort(before);
+    let a = sorted[0];
+    let b = sorted[sorted.length - 1];
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    if (!spanFrom || orderOf(first) < spanFrom.order) spanFrom = { order: orderOf(first), text: fmtX(s, first.x) };
+    if (!spanTo || orderOf(last) > spanTo.order) spanTo = { order: orderOf(last), text: fmtX(s, last.x) };
+    let min = Infinity;
+    let max = -Infinity;
+    let sum = 0;
+    for (const p of sorted) {
+      const v = p.y as number;
+      sum += v;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    if (options.between === 'extremes') {
+      const lo = sorted.find((p) => p.y === min)!;
+      const hi = sorted.find((p) => p.y === max)!;
+      // In time order: a fall is reported as a fall.
+      [a, b] = sorted.indexOf(lo) <= sorted.indexOf(hi) ? [lo, hi] : [hi, lo];
+    }
+    const ya = a.y as number;
+    const yb = b.y as number;
+    const change = yb - ya;
+    const percent = ya !== 0 ? change / Math.abs(ya) : null;
+    const direction = Math.abs(change) < 1e-12 ? 'flat' : change > 0 ? 'up' : 'down';
+    const inverted = Array.isArray(options.invert) ? options.invert.includes(s.id) : !!options.invert;
+    const favorable = direction === 'flat' ? null : (direction === 'up') !== inverted;
+    const fmt = (v: number, i?: number) => (options.format ? options.format(v, s.id) : formatSeriesValue(s, v, f, 'tooltip', i) || f.number(v));
+    const pctText = percent === null ? '' : `${percent > 0 ? '+' : percent < 0 ? '−' : ''}${f.number(Math.abs(percent), Math.abs(percent) < 0.1 ? '.2%' : '.1%')}`;
+    out.push({
+      seriesId: s.id,
+      label: s.label,
+      color: s.colorCss,
+      from: { x: a.x, y: ya, dataIndex: a.index },
+      to: { x: b.x, y: yb, dataIndex: b.index },
+      change,
+      percent,
+      direction,
+      favorable,
+      min,
+      max,
+      mean: sum / sorted.length,
+      count: sorted.length,
+      text: {
+        from: fmt(ya, a.index),
+        to: fmt(yb, b.index),
+        change: `${change > 0 ? '+' : change < 0 ? '−' : ''}${fmt(Math.abs(change))}`,
+        percent: pctText,
+        fromX: fmtX(s, a.x),
+        toX: fmtX(s, b.x),
+        min: fmt(min),
+        max: fmt(max),
+        mean: fmt(sum / sorted.length),
+      },
+    });
+  }
+  if (!out.length || !spanFrom || !spanTo) return null;
+  const extremes = options.between === 'extremes';
+  const words = out.map((c) => {
+    const how = c.direction === 'flat' ? 'unchanged' : `${c.direction} ${c.text.change.replace(/^[+−]/, '')}${c.text.percent ? ` (${c.text.percent})` : ''}`;
+    // Lowest and highest points fall on their own dates: name them.
+    return extremes ? `${c.label} ${how}, from ${c.text.from} on ${c.text.fromX} to ${c.text.to} on ${c.text.toX}.` : `${c.label} ${how}, from ${c.text.from} to ${c.text.to}.`;
+  });
+  const span = { from: spanFrom.text, to: spanTo.text };
+  return { x: selection.x, span, series: out, text: `${span.from} to ${span.to}. ${words.join(' ')}` };
+}
+
+/** Index-to-point lookup per series points array, built once (grouped data has row indexes, not array positions). */
+const pointIndex = new WeakMap<SeriesPoint[], Map<number, SeriesPoint>>();
+
+/** The point of a series with data index `i`: its array position when that matches, else a cached lookup. */
+function pointAt(s: ResolvedSeries, i: number): SeriesPoint | undefined {
+  const at = s.points[i];
+  if (at?.index === i) return at;
+  let m = pointIndex.get(s.points);
+  if (!m) pointIndex.set(s.points, (m = new Map(s.points.map((q) => [q.index, q]))));
+  return m.get(i);
+}
+
+/** The axis that positions a series' categories or x values (the y axis for horizontal bars). */
+function categoryAxis(ctx: LayoutContext, s: ResolvedSeries): AxisLayout | undefined {
+  return (s.options as { layout?: string }).layout === 'horizontal' ? ctx.yAxis(s.yAxisId) : ctx.xAxis(s.xAxisId);
+}
+
+/** Default good / bad colors: readable as 15px text on the badge (4.5:1) in both themes. */
+const GOOD = { light: '#15803d', dark: '#4ade80' };
+const BAD = { light: '#c62839', dark: '#f87171' };
 
 let styled = false;
 function injectMarqueeStyles(doc: Document): void {
@@ -88,6 +321,27 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
   const zoomed = new Set<string>();
   const action = options.action ?? 'zoom';
   const minSize = options.minSize ?? 6;
+  /** Comparison of the current selection (recomputed when the selection or the data changes). */
+  let comparison: MarqueeComparison | null = null;
+  /**
+   * Options that may change after creation. With a `current` reader its answer is the whole truth (no falling
+   * back to the values at creation, so a prop that drops `compare` or `onCompare` really turns it off).
+   */
+  const live = (): MarqueeOptions => (options.current ? (options.current() ?? {}) : options);
+  const compareOpts = (): MarqueeCompareOptions | null => {
+    const c = live().compare;
+    return c ? (c === true ? {} : c) : null;
+  };
+  const showLabels = () => live().labels ?? !compareOpts();
+  /** What `onCompare` last received, so it is called only when the comparison really changes. */
+  let reported = '';
+  const signature = (c: MarqueeComparison | null) => (c ? `${c.text}|${c.series.map((s) => `${s.seriesId}:${s.favorable}`).join(',')}` : '');
+  const reportCompare = (c: MarqueeComparison | null) => {
+    const sig = signature(c);
+    if (sig === reported) return;
+    reported = sig;
+    live().onCompare?.(c);
+  };
 
   const modeOf = (): 'x' | 'y' | 'xy' => {
     if (options.mode) return options.mode;
@@ -143,20 +397,11 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     const items: MarqueeSelection['items'] = [];
     for (const s of chart!.resolvedSeries) {
       if (s.hidden) continue;
-      const sx = ctx.xAxis(s.xAxisId);
-      const sy = ctx.yAxis(s.yAxisId);
-      if (!sx || !sy) continue;
-      const horizontal = (s.options as { layout?: string }).layout === 'horizontal';
+      const toPx = projector(ctx, s);
+      if (!toPx) continue;
       for (const p of s.points) {
-        if (p.y === null) continue;
-        const cat = horizontal ? sy : sx;
-        const val = horizontal ? sx : sy;
-        const c = cat.scale.map(p.x) + cat.scale.bandwidth() / 2;
-        const v = val.scale.map(p.y1 ?? p.y);
-        const px = horizontal ? v : c;
-        const py = horizontal ? c : v;
-        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-        if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) items.push({ seriesId: s.id, dataIndex: p.index, datum: p.datum, x: p.x, y: p.y });
+        const q = toPx(p);
+        if (q && q.x >= r.x && q.x <= r.x + r.width && q.y >= r.y && q.y <= r.y + r.height) items.push({ seriesId: s.id, dataIndex: p.index, datum: p.datum, x: p.x, y: p.y });
       }
     }
     const xr = mode === 'y' ? (rangeOn(xa, ctx.plot.x, ctx.plot.x + ctx.plot.width) ?? [xa.scale.domain()[0], xa.scale.domain()[0]]) : rangeOn(xa, r.x, r.x + r.width);
@@ -165,10 +410,22 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     return { x: xr, y: yr, items };
   };
 
-  const state = (): MarqueeState | null => (start && current ? { start, current, active, selection: select() } : null);
-  const notify = () => {
-    const s = state();
+  /** Current state; `known` reuses a selection and comparison computed by the caller. */
+  const state = (known?: { selection: MarqueeSelection | null; comparison: MarqueeComparison | null }): MarqueeState | null => {
+    if (!start || !current) {
+      comparison = null;
+      return null;
+    }
+    const selection = known ? known.selection : select();
+    const co = compareOpts();
+    comparison = known ? known.comparison : co && chart ? compareSelection(chart, selection, co) : null;
+    return { start, current, active, selection, comparison };
+  };
+  /** Tells listeners. `final` is what `onCompare` gets when the selection is gone (the zoom action's last result). */
+  const notify = (known?: Parameters<typeof state>[0], final?: MarqueeComparison | null) => {
+    const s = state(known);
     options.onMarquee?.(s);
+    reportCompare(s ? comparison : (final ?? null));
     chart?.emit('marquee', s);
   };
 
@@ -214,19 +471,26 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     if (!zoomed.size || !chart) return false;
     for (const id of zoomed) chart.setZoom(id, null, true);
     zoomed.clear();
+    // The comparison described the zoomed range, which is gone.
+    reportCompare(null);
     return true;
   };
 
   const syncReset = () => {
-    if (!chart || options.resetButton === false || action !== 'zoom') return;
+    if (!chart || action !== 'zoom') return;
     const show = [...zoomed].some((id) => chart!.getZoom(id));
     if (!show) {
       resetEl?.remove();
       resetEl = null;
-      // Zoom cleared elsewhere (e.g. double-click handled by another plugin).
-      if (![...zoomed].some((id) => chart!.getZoom(id))) zoomed.clear();
+      // Zoom cleared elsewhere (a double-click handled by another plugin, the toolbar, setZoom(id, null)): the
+      // comparison described the zoomed range, which is gone.
+      if (zoomed.size) {
+        zoomed.clear();
+        reportCompare(null);
+      }
       return;
     }
+    if (options.resetButton === false) return;
     if (!resetEl) {
       injectMarqueeStyles(chart.root.ownerDocument);
       resetEl = document.createElement('button');
@@ -247,6 +511,153 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     }
   };
 
+  /** The compare badge (values at both ends, change, % change) and markers on the compared points. */
+  const drawComparison = (g: CanvasRenderingContext2D, co: MarqueeCompareOptions, cmp: MarqueeComparison) => {
+    const c = chart!;
+    const ctx = c.layoutContext;
+    const r = rect();
+    if (!ctx || !r) return;
+    const theme = c.chartTheme;
+    const scheme = theme.scheme;
+    const css = (v: ColorInput | undefined, fallback: string) => rgbaToCss(resolveColor(v ?? fallback, scheme));
+    const good = css(co.upColor, GOOD[scheme]);
+    const bad = css(co.downColor, BAD[scheme]);
+    const flat = co.flatColor ? css(co.flatColor, theme.mutedTextColor) : theme.mutedTextColor;
+    const colorOf = (s: MarqueeSeriesChange) => (s.favorable === null ? flat : s.favorable ? good : bad);
+    const p = ctx.plot;
+    const fs = theme.fontSize;
+    const font = (w: number, size: number) => `${w} ${size}px ${theme.fontFamily}`;
+    // Badge text: a header with the x range, then per series the values, the change and optional stats.
+    // Rows that would make the badge taller than the plot are summarized as "+N more".
+    type Line = { parts: { text: string; color: string; font: string }[]; h: number };
+    const pad = 10;
+    const extremes = co.between === 'extremes';
+    const rowLines = (row: MarqueeSeriesChange, many: boolean): Line[] => {
+      const col = colorOf(row);
+      const arrow = row.direction === 'up' ? '▲' : row.direction === 'down' ? '▼' : '■';
+      const values: Line['parts'] = [];
+      if (many) values.push({ text: '● ', color: row.color, font: font(700, fs) }, { text: `${row.label}  `, color: theme.tooltipText, font: font(600, fs) });
+      values.push({ text: `${row.text.from} → ${row.text.to}`, color: theme.tooltipText, font: font(500, fs) });
+      const out: Line[] = [{ parts: values, h: fs + 6 }];
+      // Lowest and highest fall on each series' own dates.
+      if (extremes) out.push({ parts: [{ text: `${row.text.fromX} → ${row.text.toX}`, color: theme.mutedTextColor, font: font(500, fs - 1) }], h: fs + 3 });
+      const pct = co.percent !== false && row.text.percent ? `  (${row.text.percent})` : '';
+      out.push({ parts: [{ text: `${arrow} ${row.direction === 'flat' ? 'No change' : row.text.change}${pct}`, color: col, font: font(800, fs + 3) }], h: fs + 9 });
+      if (co.stats) out.push({ parts: [{ text: `Low ${row.text.min} · High ${row.text.max} · Avg ${row.text.mean} · ${row.count} pts`, color: theme.mutedTextColor, font: font(500, fs - 1) }], h: fs + 4 });
+      return out;
+    };
+    const many = cmp.series.length > 1;
+    const lines: Line[] = [{ parts: [{ text: `${cmp.span.from} → ${cmp.span.to}`, color: theme.mutedTextColor, font: font(600, fs - 1) }], h: fs + 4 }];
+    const moreH = fs + 4;
+    const room = p.height - 12 - pad * 1.4;
+    const rows: MarqueeSeriesChange[] = [];
+    let used = lines[0].h;
+    for (const row of cmp.series.slice(0, Math.max(0, co.maxSeries ?? 4))) {
+      const block = rowLines(row, many);
+      const h = block.reduce((a, l) => a + l.h, 0);
+      const last = rows.length + 1 === cmp.series.length;
+      if (used + h + (last ? 0 : moreH) > room && rows.length) break;
+      rows.push(row);
+      lines.push(...block);
+      used += h;
+    }
+    if (cmp.series.length > rows.length && rows.length) lines.push({ parts: [{ text: `+${cmp.series.length - rows.length} more`, color: theme.mutedTextColor, font: font(500, fs - 1) }], h: moreH });
+
+    g.save();
+    // Markers: the two compared points joined by a dashed line in the change's color.
+    const marks: { x: number; y: number }[] = [];
+    if (co.markers !== false && rows.length) {
+      const series = new Map(c.resolvedSeries.map((s) => [s.id, s]));
+      g.beginPath();
+      g.rect(p.x, p.y, p.width, p.height);
+      g.clip();
+      for (const row of rows) {
+        const s = series.get(row.seriesId);
+        const toPx = s ? projector(ctx, s) : null;
+        if (!s || !toPx) continue;
+        const at = (i: number) => {
+          const pt = pointAt(s, i);
+          return pt ? toPx(pt) : null;
+        };
+        const a = at(row.from.dataIndex);
+        const b = at(row.to.dataIndex);
+        if (!a || !b) continue;
+        marks.push(a, b);
+        g.setLineDash([5, 4]);
+        g.lineWidth = 1.5;
+        g.strokeStyle = colorOf(row);
+        g.beginPath();
+        g.moveTo(a.x, a.y);
+        g.lineTo(b.x, b.y);
+        g.stroke();
+        g.setLineDash([]);
+        for (const q of [a, b]) {
+          g.beginPath();
+          g.arc(q.x, q.y, 4.5, 0, Math.PI * 2);
+          g.fillStyle = row.color;
+          g.fill();
+          g.lineWidth = 2;
+          g.strokeStyle = theme.scheme === 'dark' ? '#1d1d20' : '#ffffff';
+          g.stroke();
+        }
+      }
+      g.restore();
+      g.save();
+    }
+    if (!rows.length) {
+      g.restore();
+      return;
+    }
+    let w = 0;
+    for (const l of lines) {
+      let lw = 0;
+      for (const part of l.parts) {
+        g.font = part.font;
+        lw += g.measureText(part.text).width;
+      }
+      w = Math.max(w, lw);
+    }
+    const bw = Math.min(p.width - 8, w + pad * 2);
+    const bh = lines.reduce((a, l) => a + l.h, 0) + pad * 1.4;
+    const cx = r.x + r.width / 2;
+    const bx = Math.max(p.x + 4, Math.min(p.x + p.width - bw - 4, cx - bw / 2));
+    // The preferred side, unless the badge would cover more of the compared points there than on the other side.
+    const topY = p.y + 6;
+    const bottomY = Math.max(p.y + 6, p.y + p.height - bh - 6);
+    const covered = (y: number) => marks.filter((m) => m.x >= bx - 6 && m.x <= bx + bw + 6 && m.y >= y - 6 && m.y <= y + bh + 6).length;
+    const [first, second] = co.position === 'bottom' ? [bottomY, topY] : [topY, bottomY];
+    const by = covered(first) > covered(second) ? second : first;
+    const accent = rows.length === 1 ? colorOf(rows[0]) : theme.tooltipBorder;
+    g.shadowColor = 'rgba(0,0,0,0.12)';
+    g.shadowBlur = 8;
+    g.shadowOffsetY = 2;
+    g.fillStyle = theme.tooltipBackground;
+    g.beginPath();
+    g.roundRect(bx, by, bw, bh, 8);
+    g.fill();
+    g.shadowColor = 'transparent';
+    g.lineWidth = 1.25;
+    g.strokeStyle = accent;
+    g.stroke();
+    g.textBaseline = 'middle';
+    g.textAlign = 'left';
+    let y = by + pad * 0.7;
+    for (const l of lines) {
+      let x = bx + pad;
+      for (const part of l.parts) {
+        g.font = part.font;
+        g.fillStyle = part.color;
+        // Cut to the room left (the SVG renderer has no fillText maxWidth) and move on by what was drawn.
+        const text = fitText(g, part.text, bx + bw - pad - x);
+        if (!text) break;
+        g.fillText(text, x, y + l.h / 2);
+        x += g.measureText(text).width;
+      }
+      y += l.h;
+    }
+    g.restore();
+  };
+
   return {
     name: 'marquee',
     dragModifier: options.modifier ?? 'none',
@@ -261,6 +672,15 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
         mark = new RectMark(d);
       }
       syncReset();
+      // A kept selection follows data, visibility and option changes; listeners hear about it when the result changes.
+      if (start && current && !active) {
+        const co = compareOpts();
+        const selection = co ? select() : null;
+        const next = co ? compareSelection(c, selection, co) : null;
+        // The selection is still kept when compare was just turned off: listeners get it, with no comparison.
+        if (signature(next) !== signature(comparison)) notify({ selection: selection ?? select(), comparison: next });
+        else comparison = next;
+      }
     },
     onPointerDown(e, p) {
       if (options.enabled === false) return false;
@@ -296,17 +716,24 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       }
       const sel = select();
       options.onMarqueeEnd?.(sel);
-      if (sel && action === 'zoom') zoomInto(sel);
-      if (action !== 'select' || options.persist === false || !sel) {
+      const co = compareOpts();
+      const result = co && chart ? compareSelection(chart, sel, co) : null;
+      if (result && co?.announce !== false) chart!.announce(result.text);
+      const keep = action === 'select' && options.persist !== false && !!sel;
+      if (!keep) {
+        // Cleared before zooming, so the zoom's re-layout does not recompute a selection that is going away.
         start = null;
         current = null;
       }
-      notify();
+      if (sel && action === 'zoom') zoomInto(sel);
+      // The zoom action keeps reporting the last comparison through onCompare after its selection is gone.
+      notify(keep ? { selection: sel, comparison: result } : undefined, action === 'zoom' ? result : null);
       chart!.invalidate();
       return true;
     },
     onDoubleClick() {
       const a = clear();
+      if (a) options.onMarqueeEnd?.(null);
       const b = resetZoom();
       return a || b;
     },
@@ -335,7 +762,9 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       return mark.svgNodes(frame.now);
     },
     drawOverlay(g) {
-      if (options.labels === false || options.overlay === false) return;
+      const co = compareOpts();
+      if (co && comparison) drawComparison(g, co, comparison);
+      if (!showLabels() || options.overlay === false) return;
       const r = rect();
       const ctx = chart?.layoutContext;
       if (!r || !ctx || !big(r)) return;

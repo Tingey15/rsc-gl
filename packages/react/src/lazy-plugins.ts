@@ -26,7 +26,15 @@ export function createLazyPlugins(o: ChartOptions, names: string[]): ChartPlugin
     else if (n === 'marquee') {
       const opts: MarqueeOptions = typeof o.marquee === 'object' ? o.marquee : {};
       // Callbacks may change identity on re-render: always call the latest ones.
-      out.push(marqueePlugin({ ...opts, onMarquee: (s) => latestMarquee(o)?.onMarquee?.(s), onMarqueeEnd: (s) => latestMarquee(o)?.onMarqueeEnd?.(s) }));
+      out.push(
+        marqueePlugin({
+          ...opts,
+          onMarquee: (s) => latestMarquee(o)?.onMarquee?.(s),
+          onMarqueeEnd: (s) => latestMarquee(o)?.onMarqueeEnd?.(s),
+          // Compare settings and `onCompare` are read live, so they can change after the chart is created.
+          current: () => latestMarquee(o),
+        }),
+      );
     }
   }
   return out;

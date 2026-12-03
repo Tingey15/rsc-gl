@@ -30,6 +30,7 @@ const twoToThreeModule = () => import('./pages/TwoToThree');
 const showcaseModule = () => import('./pages/Showcase');
 const guidesModule = () => import('./pages/Guides');
 const d3Module = () => import('./pages/D3Renderers');
+const waffleModule = () => import('./pages/Waffle');
 
 export interface RouteDef {
   path: string;
@@ -79,6 +80,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/charts/waterfall', title: 'Waterfall', group: 'Charts', badge: 'New', support: all(), component: page(moreChartsModule, 'WaterfallPage') },
   { path: '/charts/boxplot', title: 'Boxplot', group: 'Charts', badge: 'New', support: all(), component: page(moreChartsModule, 'BoxplotPage') },
   { path: '/charts/histogram', title: 'Histogram', group: 'Charts', badge: 'New', support: all(), component: page(histogramModule, 'HistogramPage') },
+  { path: '/charts/waffle', title: 'Waffle', group: 'Charts', badge: 'New', support: all(CPU_MOTION), component: page(waffleModule, 'WafflePage') },
   { path: '/charts/funnel', title: 'Funnel & pyramid', group: 'Hierarchy & flow', support: all(), component: page(moreChartsModule, 'FunnelPage') },
   { path: '/charts/treemap', title: 'Treemap', group: 'Hierarchy & flow', support: all(), component: page(moreChartsModule, 'TreemapPage') },
   { path: '/charts/sunburst', title: 'Sunburst', group: 'Hierarchy & flow', support: all(), component: page(moreChartsModule, 'SunburstPage') },

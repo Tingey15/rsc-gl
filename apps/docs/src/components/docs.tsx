@@ -1,7 +1,7 @@
-import { isD3Backend } from '@rsc-gl/core';
+import { Chart, isD3Backend } from '@rsc-gl/core';
 import { d3CanvasBackend, d3SvgBackend } from '@rsc-gl/core/d3';
 import { ChartsEngineProvider, DEFAULT_BACKENDS } from '@rsc-gl/react';
-import { createContext, Fragment, useContext, useEffect, useId, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { highlight } from './highlight';
 
 /* ------------------------------------------------------------------ site settings */
@@ -223,6 +223,7 @@ export function Demo({
   bg,
   defaultOpen = false,
   replayable = true,
+  replayMode = 'charts',
 }: {
   title?: string;
   code?: string;
@@ -231,20 +232,35 @@ export function Demo({
   defaultOpen?: boolean;
   /** Show the Replay button. Off for heavy demos, where remounting regenerates data and stops runs. */
   replayable?: boolean;
+  /**
+   * 'charts' replays each chart's entrance in place, keeping the demo's settings; 'remount' starts the demo over
+   * (for demos whose point is what happens before the chart, such as a loader).
+   */
+  replayMode?: 'charts' | 'remount';
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [copied, setCopied] = useState(false);
   const [replay, setReplay] = useState(0);
+  const preview = useRef<HTMLDivElement>(null);
   const clean = code ? stripDemoWrapper(code) : '';
+  /** Replays every chart's entrance in place, so the demo's own controls keep their settings. */
+  const onReplay = () => {
+    const root = preview.current;
+    // 3D scenes and plain HTML have no 2D chart to replay, and a chart kept mounted but hidden (the 2D side of a
+    // 2D-to-3D switch) would replay unseen: those demos start over instead.
+    const inPlace = replayMode === 'charts' && root && !root.querySelector('.rgl-root3d, [aria-hidden="true"] .rgl-root');
+    const charts = inPlace ? [...root.querySelectorAll('.rgl-root')].map((el) => Chart.fromElement(el)).filter((c) => c !== undefined) : [];
+    if (charts.length) for (const c of charts) c.replay();
+    else setReplay((r) => r + 1);
+  };
   return (
     <div className="demo">
-      <div className="demo-preview" data-bg={bg}>
-        {/* Remounting recreates the charts, which replays their entrance animations. */}
+      <div className="demo-preview" data-bg={bg} ref={preview}>
         <Fragment key={replay}>{children}</Fragment>
       </div>
       <div className="demo-toolbar">
         <span className="title">{title}</span>
-        {replayable && <ReplayButton onReplay={() => setReplay((r) => r + 1)} />}
+        {replayable && <ReplayButton onReplay={onReplay} />}
         {code && (
           <>
             <button className="btn" onClick={() => setOpen((o) => !o)} aria-expanded={open}>

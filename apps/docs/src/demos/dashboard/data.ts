@@ -135,6 +135,17 @@ export function buildDashboard({ range, regions, tick }: Filters) {
     value: Math.round((total * w * (1 + 0.12 * noise(20 + i, tick + sel.length))) / 1000),
   }));
 
+  // Orders by device, as shares of 100 (one waffle cell per percent).
+  const deviceMix: [string, number][] = [
+    ['Phone', 0.5],
+    ['Desktop', 0.3],
+    ['Tablet', 0.12],
+    ['Other', 0.08],
+  ];
+  const rawDevices = deviceMix.map(([, w], i) => w * (1 + 0.2 * noise(50 + i, tick + sel.length * 3)));
+  const deviceTotal = sum(rawDevices);
+  const devices = deviceMix.map(([label], i) => ({ label, value: Math.round((rawDevices[i] / deviceTotal) * 1000) / 10 }));
+
   // Funnel (visitors scale with the range and the selected regions).
   const visitors = sum(users) * 2.6;
   const steps: [string, number][] = [
@@ -293,6 +304,7 @@ export function buildDashboard({ range, regions, tick }: Filters) {
     kpis,
     byRegion,
     channels,
+    devices,
     funnel,
     heatmap: { days: wd, hours, data: heat },
     accounts,
