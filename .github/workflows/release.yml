@@ -1,12 +1,13 @@
-# Versions and publishes the packages with Changesets on every push to main.
-# While changesets are pending it opens (or updates) a "Version packages" pull request; merging that PR
-# bumps versions, writes the changelogs and, on the next run, publishes to npm.
-# One-time setup: add an npm automation token as the repository secret NPM_TOKEN.
+# Versions and publishes the packages with Changesets. Run it by hand (Actions → Release → Run workflow)
+# while the packages are unpublished. With changesets pending it opens (or updates) a "Version packages"
+# pull request; merging that PR bumps versions and writes the changelogs, and the next run publishes to npm.
+# One-time setup before the first run:
+#   - add an npm automation token as the repository secret NPM_TOKEN;
+#   - Settings → Actions → General → Workflow permissions: allow GitHub Actions to create and approve pull requests.
+# To release on every push to main once that is in place, add `push: { branches: [main] }` under `on:`.
 name: Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
