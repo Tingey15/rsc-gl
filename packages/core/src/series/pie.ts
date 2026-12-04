@@ -1,12 +1,14 @@
 import type { SvgNode } from '../svg/nodes';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import { ArcMark, type ArcAttrs } from '../marks/arc-mark';
+import { patternFill, type PatternInput } from '../marks/pattern';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { contrastText, resolveColor, rgbaToCss, withAlpha } from '../theme/colors';
 import type { Datum, PieDatum, PieSeriesOptions, TooltipItem } from '../types';
 import { formatSeriesValue } from './format-value';
 import { toNumber } from './normalize';
 import { percentText, shareSummary, shownPoints, summarizeEach, valueText } from '../a11y/describe';
+import { currentMessages } from '../i18n/messages';
 import type { HitResult, LayoutContext, LegendEntry, ResolvedSeries, SeriesDefinition, SeriesPoint, SeriesRenderer } from './types';
 import { indexBy } from './lookup';
 
@@ -71,8 +73,9 @@ class PieRenderer implements SeriesRenderer {
       pts.forEach((p, i) => {
         const v = visible[i] ? Math.max(0, p.y ?? 0) : 0;
         const sweep = total > 0 ? (v / total) * span : 0;
-        const color = withAlpha(p.color ?? s.color, o.opacity ?? 1);
-        const arc: ArcAttrs = { cx, cy, innerRadius: inner, outerRadius: outer, startAngle: angle, endAngle: angle + sweep, color };
+        // Slices take turns in the 'auto' pattern cycle, as they do in the palette.
+        const { fill: color, pattern } = patternFill(s, ctx.theme, withAlpha(p.color ?? s.color, o.opacity ?? 1), { index: p.index, datum: p.datum, value: p.y, cycle: p.index, own: (p.datum?.pattern as PatternInput | undefined) ?? null });
+        const arc: ArcAttrs = { cx, cy, innerRadius: inner, outerRadius: outer, startAngle: angle, endAngle: angle + sweep, color, pattern };
         items.push({
           key: `${s.id}|${p.key}`,
           seriesIndex: s.index,
@@ -302,7 +305,7 @@ export const pieSeries: SeriesDefinition<PieSeriesOptions> = {
   },
   describeItem(s, p, f) {
     const total = shownPoints(s).reduce((a, q) => a + Math.max(0, q.y as number), 0);
-    return `${p.label ?? String(p.x)}, ${percentText(p.y ?? 0, total, f)}, ${valueText(s, p.y, f, p.index)} of ${valueText(s, total, f)}`;
+    return `${p.label ?? String(p.x)}, ${percentText(p.y ?? 0, total, f)}, ${currentMessages().of(valueText(s, p.y, f, p.index), valueText(s, total, f))}`;
   },
   summarize: (series, f) => summarizeEach(series, (s) => shareSummary(s, f, 'slice')),
   createRenderer: (device) => new PieRenderer(device),

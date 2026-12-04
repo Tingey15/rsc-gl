@@ -55,7 +55,7 @@ export default function ZoomMarqueeDemo() {
         ]}
       />
       <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 8 }}>
-        Scroll or pinch to zoom, drag to pan, use the range buttons or the slider, and Shift+drag to select a range.{' '}
+        Ctrl / ⌘ + scroll (or click, then scroll) or pinch to zoom, drag to pan, use the range buttons or the slider, and Shift+drag to select a range.{' '}
         {selection
           ? `Selected ${new Date(Number(selection.x[0])).toLocaleDateString()} – ${new Date(Number(selection.x[1])).toLocaleDateString()}: ${selection.items.length} points.`
           : 'No selection.'}

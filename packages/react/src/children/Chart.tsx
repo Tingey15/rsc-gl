@@ -1,4 +1,4 @@
-import { Children, forwardRef, isValidElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { Children, forwardRef, isValidElement, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ForwardedRef, type ReactElement, type ReactNode } from 'react';
 import {
   areaSeries,
   barSeries,
@@ -40,6 +40,8 @@ import {
   type TooltipOptions,
 } from '@rsc-gl/core';
 import { GLChart, type ChartHandle, type ChartSize } from '../GLChart';
+import { useIsomorphicLayoutEffect } from '../layout-effect';
+import { useColorScheme } from '../group';
 import { SparkLineChart } from '../props/charts';
 import {
   kindOf,
@@ -90,7 +92,24 @@ export interface ChartProps {
   minHeight?: number;
   maxHeight?: number;
   colors?: PaletteInput | PaletteInput[];
-  colorScheme?: 'light' | 'dark';
+  /** 'auto' follows the system setting (prefers-color-scheme) and switches live. */
+  colorScheme?: 'light' | 'dark' | 'auto';
+  /** Pattern fills for filled series: 'auto' gives each series (or slice) the next pattern with its color, or a list of pattern names. */
+  patterns?: ChartOptions['patterns'];
+  /** Replaces built-in UI text (loading, empty state, toolbar, announcements...): any subset of the catalog. */
+  messages?: ChartOptions['messages'];
+  /** Links this chart with every chart that has the same id (hover, zoom, brush). Inside a `<ChartGroup>` the group's id is used. */
+  syncId?: string;
+  /** Follow and share zoom windows with linked charts. Default true. */
+  syncZoom?: boolean;
+  /** Follow and share hover with linked charts. Default true. */
+  syncHover?: boolean;
+  /** Share brush selections with linked charts. Default true. */
+  syncSelection?: boolean;
+  /** Wait with the entrance animation until the chart scrolls into view. Default true. */
+  animateWhenVisible?: boolean;
+  /** Nonce for the chart's style elements, for a Content Security Policy without 'unsafe-inline' in style-src. */
+  nonce?: string;
   backgroundColor?: string;
   lineTypes?: LineType[];
   /** Space around the plot: one number for every side, or per side. */
@@ -170,6 +189,19 @@ const groupKey = (row: Datum, fields: string[]) => fields.map((f) => String(row[
 /** Distinct group keys in order of first appearance. */
 const groupsOf = (rows: readonly Datum[], fields: string[]) => [...new Set(rows.map((r) => groupKey(r, fields)))];
 
+/**
+ * Arrays derived from the data (sorted, filtered, mapped), cached per source array and recipe.
+ * Recompiling the same data then yields the same arrays, so large data (compared by reference)
+ * does not look changed and force a relayout.
+ */
+const derivedCache = new WeakMap<object, Map<string, unknown>>();
+function derived<T>(source: readonly unknown[], recipe: string, make: () => T): T {
+  let m = derivedCache.get(source);
+  if (!m) derivedCache.set(source, (m = new Map()));
+  if (!m.has(recipe)) m.set(recipe, make());
+  return m.get(recipe) as T;
+}
+
 interface MarkInteraction {
   tooltip?: ChartTooltipProps;
   popover?: ChartPopoverProps;
@@ -195,8 +227,13 @@ interface Compiled {
   axisLabels: Map<string, AxisLabelHandlers>;
 }
 
+/** Last legend entry the pointer was over; kept by the chart component so it survives recompiles. */
+interface LegendHoverState {
+  current: string | null;
+}
+
 /** Compiles the children tree into an engine spec. */
-function compile(props: ChartProps): Compiled {
+function compile(props: ChartProps, legendHoverState: LegendHoverState = { current: null }): Compiled {
   const els = flatten(props.children);
   const series: SeriesOptions[] = [];
   const xAxis: AxisOptions[] = [];
@@ -212,7 +249,8 @@ function compile(props: ChartProps): Compiled {
   let bigNumber: Compiled['bigNumber'];
   let directLabels: DirectLabelOptions | undefined;
   const palette = Array.isArray(props.colors) && Array.isArray(props.colors[0]) ? (props.colors[0] as PaletteInput) : (props.colors as PaletteInput | undefined);
-  const scheme = props.colorScheme ?? 'light';
+  // 'auto' is resolved by the component (see `Chart`); compiled on its own it reads as light.
+  const scheme = props.colorScheme === 'dark' ? 'dark' : 'light';
   const resolved = resolvePalette(palette as never, scheme);
   /** The legacy default mark color (the first palette color). */
   const firstColor = resolved[0];
@@ -331,12 +369,13 @@ function compile(props: ChartProps): Compiled {
     const groups = groupsOf(rows, colorFields);
     if (groups.length < 2) return [pushSeries(s, inter)];
     const last = groups[groups.length - 1];
-    const primary = pushSeries({ ...s, data: rows.filter((r) => groupKey(r, colorFields) !== last), colors: groups.slice(0, -1).map((_, i) => resolved[i % resolved.length]) } as SeriesOptions, inter);
+    const recipe = `dual:${JSON.stringify(colorFields)}:${last}`;
+    const primary = pushSeries({ ...s, data: derived(rows, `${recipe}:primary`, () => rows.filter((r) => groupKey(r, colorFields) !== last)), colors: groups.slice(0, -1).map((_, i) => resolved[i % resolved.length]) } as SeriesOptions, inter);
     const secondary: SeriesOptions = {
       ...s,
       id: undefined,
       stack: undefined,
-      data: rows.filter((r) => groupKey(r, colorFields) === last),
+      data: derived(rows, `${recipe}:secondary`, () => rows.filter((r) => groupKey(r, colorFields) === last)),
       colors: [resolved[(groups.length - 1) % resolved.length]],
     } as SeriesOptions;
     (secondary as { __horizontal?: boolean }).__horizontal = horizontal;
@@ -361,7 +400,8 @@ function compile(props: ChartProps): Compiled {
         const groupBy = colorField && hasField(props.data, colorField) ? colorField : undefined;
         firstDimension ??= dimension;
         // Stack order: rows sorted by the order key (stable), so segments stack in that order.
-        const rows = p.order ? [...props.data].sort((a, b) => (Number(a[p.order!]) || 0) - (Number(b[p.order!]) || 0)) : undefined;
+        const order = p.order;
+        const rows = order ? derived(props.data, `order:${order}`, () => [...props.data].sort((a, b) => (Number(a[order]) || 0) - (Number(b[order]) || 0))) : undefined;
         const ann = kids.find((k) => kindOf(k) === 'annotation')?.props as AnnotationProps | undefined;
         const direct = kids.find((k) => kindOf(k) === 'barDirectLabel')?.props as BarDirectLabelProps | undefined;
         const textKey = ann ? (ann.textKey ?? metric) : direct?.dataKey;
@@ -403,6 +443,9 @@ function compile(props: ChartProps): Compiled {
             barLabelFormat: format,
             colors: palette,
             highlightScope: inter.tooltip?.highlightBy === 'series' ? { highlight: 'series', fade: 'global' } : undefined,
+            errorY: p.errorY,
+            errorX: p.errorX,
+            errorBar: p.errorBar,
             ...(p.metricAxis ? (p.orientation === 'horizontal' ? { xAxisId: p.metricAxis } : { yAxisId: p.metricAxis }) : {}),
             ...markCommon(inter),
           } as SeriesOptions,
@@ -449,6 +492,11 @@ function compile(props: ChartProps): Compiled {
           gradient: p.gradient,
           alternateField: p.alternateSegmentKey,
           alternateLineType: p.alternateSegmentLineType,
+          errorY: p.errorY,
+          errorX: p.errorX,
+          errorBar: p.errorBar,
+          errorStyle: p.errorStyle,
+          stackOffset: p.stackOffset,
           metricRanges: ranges.map((r) => ({
             metricStart: r.metricStart,
             metricEnd: r.metricEnd,
@@ -492,7 +540,9 @@ function compile(props: ChartProps): Compiled {
             const n = typeof v === 'string' && lineScale === 'time' ? Date.parse(v) : v;
             return typeof n === 'number' && typeof startKey === 'number' ? n >= startKey : String(n) >= String(startKey);
           };
-          const rows = props.data.filter((r) => after(r) && r[fc.metric] !== undefined && r[fc.metric] !== null);
+          const rows = derived(props.data, `forecast:${JSON.stringify([dimension, fc.metric, lineScale ?? '', typeof startKey, String(startKey)])}`, () =>
+            props.data.filter((r) => after(r) && r[fc.metric] !== undefined && r[fc.metric] !== null),
+          );
           const groups = groupBy.length ? groupsOf(props.data, groupBy) : [];
           const colors = groups.length ? groupsOf(rows, groupBy).map((g) => resolved[groups.indexOf(g) % resolved.length]) : undefined;
           pushSeries(
@@ -522,6 +572,7 @@ function compile(props: ChartProps): Compiled {
             opacity: p.opacity ?? 0.8,
             curve: p.interpolate ? (CURVE[p.interpolate] ?? p.interpolate) : 'linear',
             stack: p.metricStart ? undefined : 'stack',
+            stackOffset: p.stackOffset,
             colors: palette,
             highlightScope: { highlight: 'series', fade: 'global' },
             ...markCommon(inter),
@@ -556,6 +607,9 @@ function compile(props: ChartProps): Compiled {
             opacity: p.opacity ?? 1,
             strokeWidth: p.lineWidth,
             strokeColor: p.stroke,
+            errorY: p.errorY,
+            errorX: p.errorX,
+            errorBar: p.errorBar,
             colors: palette,
             ...markCommon(inter),
           } as SeriesOptions,
@@ -654,7 +708,9 @@ function compile(props: ChartProps): Compiled {
           {
             type: 'venn',
             orientation: p.orientation,
-            sets: props.data.map((d) => ({ sets: d[key] as string[], size: Number(d[metric]), label: d[labelKey] !== undefined && d[labelKey] !== null ? String(d[labelKey]) : undefined })),
+            sets: derived(props.data, `venn:${JSON.stringify([key, metric, labelKey])}`, () =>
+              props.data.map((d) => ({ sets: d[key] as string[], size: Number(d[metric]), label: d[labelKey] !== undefined && d[labelKey] !== null ? String(d[labelKey]) : undefined })),
+            ),
           } as SeriesOptions,
           inter,
         );
@@ -736,6 +792,7 @@ function compile(props: ChartProps): Compiled {
           disableLine: !p.baseline,
           labelFormat: p.labelFormat,
           granularity: p.granularity,
+          timeZone: p.timeZone,
           numberFormat: p.numberFormat ?? 'shortNumber',
           currencyCode: p.currencyCode,
           currencyLocale: p.currencyLocale,
@@ -753,6 +810,7 @@ function compile(props: ChartProps): Compiled {
           hideTickLabels: p.hideDefaultLabels,
           zoom: p.zoom,
           groups: p.groups,
+          breaks: p.breaks,
         } as AxisOptions;
         list.push(axis);
         if (p.hasTooltip || p.onClick) axisLabels.set(id, { hasTooltip: p.hasTooltip, onClick: p.onClick });
@@ -790,6 +848,9 @@ function compile(props: ChartProps): Compiled {
           clickable: !!p.onClick,
           highlight: !!p.highlight,
           labels: p.legendLabels ? Object.fromEntries(p.legendLabels.map((l) => [l.seriesName, cut(l.label, l.maxLength)])) : undefined,
+          labelTitles: p.legendLabels?.some((l) => cut(l.label, l.maxLength) !== l.label)
+            ? Object.fromEntries(p.legendLabels.filter((l) => cut(l.label, l.maxLength) !== l.label).map((l) => [l.seriesName, l.label]))
+            : undefined,
           hiddenEntries: p.hiddenEntries,
           descriptions: p.descriptions ? Object.fromEntries(p.descriptions.map((d) => [d.seriesName, d.title ? `${d.title}: ${d.description}` : d.description])) : undefined,
           labelLimit: p.labelLimit,
@@ -969,6 +1030,14 @@ function compile(props: ChartProps): Compiled {
     description: props.description,
     colors: palette,
     colorScheme: props.colorScheme,
+    messages: props.messages,
+    patterns: props.patterns,
+    syncId: props.syncId,
+    syncZoom: props.syncZoom,
+    syncHover: props.syncHover,
+    syncSelection: props.syncSelection,
+    animateWhenVisible: props.animateWhenVisible,
+    nonce: props.nonce,
     backgroundColor: props.backgroundColor ? rgbaToCss(resolveColor(props.backgroundColor, scheme)) : undefined,
     locale: props.locale as never,
     idKey: props.idKey,
@@ -990,7 +1059,7 @@ function compile(props: ChartProps): Compiled {
     noDataText: props.emptyStateText,
     grid: { horizontal: false, vertical: false },
     onLegendClick: legendProps?.onClick,
-    onLegendHover: legendProps?.onMouseOver || legendProps?.onMouseOut ? legendHover(legendProps) : undefined,
+    onLegendHover: legendProps?.onMouseOver || legendProps?.onMouseOut ? legendHover(legendProps, legendHoverState) : undefined,
     pointAnnotations: pointAnnotations.length ? pointAnnotations : undefined,
     scatterLabels: scatterLabels.length ? scatterLabels : undefined,
     scatterPaths: scatterPaths.length ? scatterPaths : undefined,
@@ -1009,13 +1078,13 @@ function compile(props: ChartProps): Compiled {
   return { options, types, interactions, bigNumber, axisLabels };
 }
 
-/** Legend hover in the legacy shape: over(name) on enter, out(name) on leave. */
-function legendHover(p: LegendProps) {
-  let current: string | null = null;
+/** Legend hover in the legacy shape: over(name) on enter, out(name) on leave. `state` outlives the closure. */
+function legendHover(p: LegendProps, state: LegendHoverState) {
   return (id: string | null) => {
+    const current = state.current;
+    state.current = id;
     if (current !== null && current !== id) p.onMouseOut?.(current);
     if (id !== null && id !== current) p.onMouseOver?.(id);
-    current = id;
   };
 }
 
@@ -1042,9 +1111,12 @@ interface PopoverState {
  * </Chart>
  * ```
  */
-export const Chart = /*#__PURE__*/ forwardRef<ChartHandle, ChartProps>(function Chart(props, ref) {
+export const Chart = /*#__PURE__*/ forwardRef<ChartHandle, ChartProps>(function Chart(given, ref) {
+  // 'auto' becomes the system scheme here (and follows it), so palettes and colors resolve for it.
+  const scheme = useColorScheme(given.colorScheme);
+  const props = given.colorScheme === 'auto' ? { ...given, colorScheme: scheme } : given;
   const trellis = props.__panel ? null : findTrellis(props.children);
-  if (trellis) return <TrellisView props={props} spec={trellis} />;
+  if (trellis) return <TrellisView props={props} spec={trellis} forwardedRef={ref} />;
   return <SingleChart {...props} forwardedRef={ref} />;
 });
 
@@ -1093,8 +1165,8 @@ function findTrellis(children: ReactNode): TrellisSpec | null {
   return null;
 }
 
-/** Small multiples: one panel per value of the trellis key, sharing the value scale. */
-function TrellisView({ props, spec }: { props: ChartProps; spec: TrellisSpec }) {
+/** Small multiples: one panel per value of the trellis key, sharing the value scale. A `ref` points at the first panel. */
+function TrellisView({ props, spec, forwardedRef }: { props: ChartProps; spec: TrellisSpec; forwardedRef: ForwardedRef<ChartHandle> }) {
   const facets = facetBy(props.data, spec.field);
   const metric = spec.metric ?? 'value';
   const defaultDim = spec.kind === 'bar' ? 'category' : spec.kind === 'scatter' ? 'x' : 'datetime';
@@ -1110,7 +1182,7 @@ function TrellisView({ props, spec }: { props: ChartProps; spec: TrellisSpec }) 
   // Colors are assigned from one global group order so a group keeps its color in every panel.
   const cf = spec.colorField && props.data.some((d) => spec.colorField! in d) ? spec.colorField : undefined;
   const groups = cf ? [...new Set(props.data.map((d) => String(d[cf])))] : [];
-  const basePalette = resolvePalette((Array.isArray(props.colors) && Array.isArray(props.colors[0]) ? props.colors[0] : props.colors) as never, props.colorScheme ?? 'light');
+  const basePalette = resolvePalette((Array.isArray(props.colors) && Array.isArray(props.colors[0]) ? props.colors[0] : props.colors) as never, props.colorScheme === 'dark' ? 'dark' : 'light');
   const colorOf = (g: string) => basePalette[groups.indexOf(g) % basePalette.length];
   const [hidden, setHidden] = useState<string[]>([]);
   const dark = props.colorScheme === 'dark';
@@ -1125,7 +1197,7 @@ function TrellisView({ props, spec }: { props: ChartProps; spec: TrellisSpec }) 
         <div style={{ font: '700 16px Inter, system-ui, sans-serif', marginBottom: 6, textAlign: 'center', color: props.colorScheme === 'dark' ? '#f2f2f5' : '#1d1d1f' }}>{props.title}</div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap }}>
-        {facets.map((f) => {
+        {facets.map((f, i) => {
           const present = cf ? groups.filter((g) => f.rows.some((r) => String(r[cf]) === g)) : [];
           const rows = cf ? [...f.rows].sort((a, b) => groups.indexOf(String(a[cf])) - groups.indexOf(String(b[cf]))) : f.rows;
           return (
@@ -1145,6 +1217,7 @@ function TrellisView({ props, spec }: { props: ChartProps; spec: TrellisSpec }) 
               </div>
               <Chart
                 {...props}
+                ref={i === 0 ? forwardedRef : undefined}
                 title={undefined}
                 className={undefined}
                 style={undefined}
@@ -1208,7 +1281,7 @@ function PopoverBox({ state, onClose }: { state: PopoverState; onClose: () => vo
   const c = state.config;
   const pad = c.containerPadding ?? 12;
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const el = ref.current;
     const host = el?.offsetParent as HTMLElement | null;
     if (!el || !host) return;
@@ -1254,11 +1327,41 @@ function PopoverBox({ state, onClose }: { state: PopoverState; onClose: () => vo
   );
 }
 
-const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartProps & { forwardedRef: React.ForwardedRef<ChartHandle> }) {
-  const compiled = useMemo(() => compile(props), [props]);
+/** Props that only size or label the host element; they never change the compiled spec. */
+const HOST_PROPS = new Set<string>(['width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'className', 'style', 'onBackend', 'onReady', 'dataTestId'] satisfies (keyof ChartProps)[]);
+
+/** Same compile inputs: every prop except the host ones, compared by identity (data, children, ...). */
+function sameCompileInputs(a: ChartProps, b: ChartProps): boolean {
+  const ka = Object.keys(a).filter((k) => !HOST_PROPS.has(k));
+  const kb = Object.keys(b).filter((k) => !HOST_PROPS.has(k));
+  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && Object.is(a[k as keyof ChartProps], b[k as keyof ChartProps]));
+}
+
+/**
+ * Compiles the children tree once per change of its inputs. When the parent re-renders with new
+ * but equal elements, the recompiled spec reuses derived arrays, so the chart sees equal options.
+ */
+function useCompiled(props: ChartProps, legendHoverState: LegendHoverState): Compiled {
+  const cache = useRef<{ props: ChartProps; compiled: Compiled } | null>(null);
+  if (!cache.current || !sameCompileInputs(cache.current.props, props)) cache.current = { props, compiled: compile(props, legendHoverState) };
+  return cache.current.compiled;
+}
+
+const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartProps & { forwardedRef: ForwardedRef<ChartHandle> }) {
+  const legendHoverState = useRef<LegendHoverState>({ current: null }).current;
+  const compiled = useCompiled(props, legendHoverState);
   const [popover, setPopover] = useState<PopoverState | null>(null);
   const [actionBar, setActionBar] = useState<ActionBarState | null>(null);
-  const engine = useRef<EngineChart | null>(null);
+  // The live engine chart, read through the host's handle (null while the chart is recreated).
+  const handle = useRef<ChartHandle | null>(null);
+  const setHandle = useCallback(
+    (h: ChartHandle | null) => {
+      handle.current = h;
+      if (typeof ref === 'function') ref(h);
+      else if (ref) ref.current = h;
+    },
+    [ref],
+  );
   const hovered = useRef<{ markIndex: number; dataIndex?: number; datum: Datum } | null>(null);
   const { interactions } = compiled;
 
@@ -1297,10 +1400,11 @@ const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartP
 
   /** Where a dialog for an item opens: on the mark (as in the legacy library), else at the pointer. */
   const anchorFor = (seriesId: string, dataIndex: number, event: Event) => {
-    const anchor = engine.current?.anchorOf(seriesId, dataIndex);
+    const engine = handle.current?.chart ?? null;
+    const anchor = engine?.anchorOf(seriesId, dataIndex);
     if (anchor) return anchor;
     const pe = event as MouseEvent;
-    return engine.current && typeof pe.clientX === 'number' ? engine.current.clientToPlot(pe.clientX, pe.clientY) : { x: 0, y: 0 };
+    return engine && typeof pe.clientX === 'number' ? engine.clientToPlot(pe.clientX, pe.clientY) : { x: 0, y: 0 };
   };
   const openPopover = (item: { seriesId: string; dataIndex?: number; datum?: Datum }, config: ChartPopoverProps, event: Event) => {
     const dataIndex = item.dataIndex ?? 0;
@@ -1360,7 +1464,7 @@ const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartP
         if (!item) return null;
         const spec = interactions[item.markIndex ?? -1]?.tooltip ?? interactions.find((i) => i.tooltip?.children)?.tooltip;
         if (!spec?.children) return null;
-        const datum = { ...(item.datum ?? {}) } as Datum;
+        const datum = { ...item.datum } as Datum;
         if (ctx.trigger === 'axis') (datum as Record<string, unknown>).rscGroupData = ctx.items.map((i) => i.datum);
         return <div className="rgl-tooltip-custom">{spec.children(datum)}</div>;
       }
@@ -1418,7 +1522,7 @@ const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartP
 
   return (
     <GLChart
-      ref={ref}
+      ref={setHandle}
       options={options}
       seriesTypes={compiled.types}
       width={props.width}
@@ -1431,19 +1535,19 @@ const SingleChart = function SingleChart({ forwardedRef: ref, ...props }: ChartP
       style={props.style}
       renderTooltip={renderTooltip}
       overlay={overlay ?? actionOverlay}
-      onReady={(c) => {
-        engine.current = c;
-        props.onReady?.(c);
-      }}
+      onReady={props.onReady}
       onBackend={props.onBackend}
       dataTestId={props.dataTestId}
     />
   );
 };
 
-function BigNumberView({ data, spec, locale, colorScheme }: { data: Datum[]; spec: NonNullable<Compiled['bigNumber']>; locale?: ChartProps['locale']; colorScheme?: 'light' | 'dark' }) {
+function BigNumberView({ data, spec, locale, colorScheme }: { data: Datum[]; spec: NonNullable<Compiled['bigNumber']>; locale?: ChartProps['locale']; colorScheme?: ChartProps['colorScheme'] }) {
   const p = spec.props;
   const values = data.map((d) => Number(d[p.dataKey])).filter(Number.isFinite);
+  const sparkKey = spec.sparkline ? (spec.sparkline.metric ?? p.dataKey) : null;
+  // Same array for the same data, so the sparkline is not re-laid out on every render.
+  const sparkData = useMemo(() => (sparkKey === null ? [] : data.map((d) => Number(d[sparkKey]))), [data, sparkKey]);
   const method = p.method ?? 'last';
   const v = values.length === 0 ? null : method === 'sum' ? values.reduce((a, b) => a + b, 0) : method === 'avg' ? values.reduce((a, b) => a + b, 0) / values.length : values[values.length - 1];
   const f = getFormatter(locale as never);
@@ -1459,7 +1563,7 @@ function BigNumberView({ data, spec, locale, colorScheme }: { data: Datum[]; spe
       </div>
       {spec.sparkline && (
         <div style={{ width: horizontal ? 160 : '100%', minWidth: 120 }}>
-          <SparkLineChart data={data.map((d) => Number(d[spec.sparkline!.metric ?? p.dataKey]))} height={48} area colorScheme={colorScheme} />
+          <SparkLineChart data={sparkData} height={48} area colorScheme={colorScheme} />
         </div>
       )}
     </div>

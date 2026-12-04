@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { RenderEngine } from '@rsc-gl/core';
 
 /** Narrow screens and touch-first devices get smaller workloads. */

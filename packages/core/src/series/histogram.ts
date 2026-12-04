@@ -7,6 +7,7 @@ import type { BaseSeriesOptions, ColorInput, Datum, TooltipItem } from '../types
 import { GeomRenderer, type GeomHit, type GeomLine, type GeomOutput } from './geom-renderer';
 import { toResolvedSeries, type NormalizedGroup } from './normalize';
 import type { LayoutContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
+import { currentMessages } from '../i18n/messages';
 
 /* ---------------------------------------------------------------- options */
 
@@ -288,19 +289,41 @@ function isNumeric(d: unknown): d is ArrayLike<number> {
   return true;
 }
 
-/** Cheap change detector: length plus a strided sample of the inputs. */
+/** Arrays up to this length are hashed in full; longer ones are sampled. */
+const FULL_HASH_MAX = 10_000;
+
+const hashBits = new Float64Array(1);
+const hashWords = new Uint32Array(hashBits.buffer);
+
+/** FNV-1a style mix of one value (numbers by their bits, anything else by its text). */
+function mix(h: number, v: unknown): number {
+  if (typeof v === 'number') {
+    hashBits[0] = v;
+    h = Math.imul(h ^ hashWords[0], 0x01000193);
+    return Math.imul(h ^ hashWords[1], 0x01000193);
+  }
+  const t = v === undefined ? '\u0000u' : v === null ? '\u0000n' : String(v);
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193);
+  return Math.imul(h ^ 0xff, 0x01000193);
+}
+
+/**
+ * Change detector for the cache (which is already keyed by the data array's reference): the length plus a
+ * hash of every value when there are at most 10,000, else a strided sample of about 25 values. A large
+ * array edited in place may keep its stamp: pass a new array (or a new typed array) after changing one.
+ */
 function stampOf(arr: ArrayLike<unknown>, fields: string[]): string {
   const n = arr.length;
-  const step = Math.max(1, Math.floor(n / 24));
-  let s = String(n);
+  const step = n <= FULL_HASH_MAX ? 1 : Math.max(1, Math.floor(n / 24));
+  let h = 0x811c9dc5;
   const at = (i: number) => {
     const v = arr[i];
-    if (v && typeof v === 'object') for (const f of fields) s += `,${String((v as Datum)[f])}`;
-    else s += `,${String(v)}`;
+    if (v && typeof v === 'object') for (const f of fields) h = mix(h, (v as Datum)[f]);
+    else h = mix(h, v);
   };
   for (let i = 0; i < n; i += step) at(i);
   if (n) at(n - 1);
-  return s;
+  return `${n},${step},${h >>> 0}`;
 }
 
 type DataCtx = { data?: ReadonlyArray<Datum>; dataset?: ReadonlyArray<Datum> };
@@ -374,7 +397,8 @@ function entryOf(o: HOpts, ctx: DataCtx): CacheEntry {
 
 /**
  * Bins the values of a histogram series (edges shared by every group). Results are
- * cached per data array and refreshed when its length or sampled values change.
+ * cached per data array and refreshed when its length or values change (every value is checked up to
+ * 10,000; above that a sample is, so give a large array edited in place a new reference).
  */
 export function histogramBins(o: Omit<HistogramSeriesOptions, 'type'> & { type?: string }, ctx: DataCtx = {}): HistogramBins {
   return entryOf(o as HOpts, ctx).bins;
@@ -471,6 +495,7 @@ export function formatHistogramValue(s: ResolvedSeries, p: SeriesPoint, f: Forma
 }
 
 class HistogramRenderer extends GeomRenderer {
+  protected override autoPatterns = 'series' as const;
   protected build(series: HistSeries[], ctx: LayoutContext): GeomOutput {
     const rects: MarkItem<RectAttrs>[] = [];
     const hits: GeomHit[] = [];
@@ -623,19 +648,29 @@ export const histogramSeries: SeriesDefinition<HOpts> = {
     const d = p.datum as HistogramDatum | undefined;
     if (!d) return s.label;
     const e = (v: number) => f.number(v, s.options.binFormat);
-    const range = s.options.cumulative ? `up to ${e(d.x1)}` : `${e(d.x0)} to ${e(d.x1)}`;
+    const m = currentMessages();
+    const range = s.options.cumulative ? m.upTo(e(d.x1)) : m.range(e(d.x0), e(d.x1));
     const count = s.options.cumulative ? d.cumulativeCount : d.count;
-    return `${s.label}, ${range}: ${f.number(count)} ${count === 1 ? 'value' : 'values'}, ${f.number(s.options.cumulative ? d.cumulativeShare : d.share, '.1%')}`;
+    return m.histogramItem({ series: s.label, range, values: m.values(f.number(count), count), share: f.number(s.options.cumulative ? d.cumulativeShare : d.share, '.1%') });
   },
   summarize(series, f) {
     return series
       .map((s) => {
         const ds = s.points.map((p) => p.datum as HistogramDatum);
-        if (!ds.length) return `${s.label}: no values.`;
+        const m = currentMessages();
+        if (!ds.length) return m.seriesNoValues(s.label);
         const total = ds.reduce((a, d) => a + d.count, 0);
         const top = ds.reduce((a, d) => (d.count > a.count ? d : a), ds[0]);
         const e = (v: number) => f.number(v, s.options.binFormat);
-        return `${s.label}: ${f.number(total)} values in ${ds.length} bins from ${e(ds[0].x0)} to ${e(ds[ds.length - 1].x1)}; the largest bin is ${e(top.x0)} to ${e(top.x1)} with ${f.number(top.count)}.`;
+        return m.histogramSummary({
+          series: s.label,
+          values: f.number(total),
+          bins: String(ds.length),
+          from: e(ds[0].x0),
+          to: e(ds[ds.length - 1].x1),
+          largest: m.range(e(top.x0), e(top.x1)),
+          largestCount: f.number(top.count),
+        });
       })
       .join(' ');
   },

@@ -5,10 +5,12 @@ import type { Formatter, NumberFormat } from '../format/format';
 import { contrastText, getInterpolator, parseCss, rgbaToCss, type RGBA } from '../theme/colors';
 import type { BaseSeriesOptions, Datum } from '../types';
 import { plural, summarizeEach } from '../a11y/describe';
+import { currentMessages } from '../i18n/messages';
 import { GeomRenderer, type GeomHit, type GeomLabel, type GeomOutput } from './geom-renderer';
 import { computeEdges, type HistogramBinMethod } from './histogram';
+import { binForLayout, binPoints2DSync, type BinningHost, type BinningMode } from '../data/gpu-binning';
 import { toNumber, toResolvedSeries } from './normalize';
-import type { LayoutContext, LegendEntry, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
+import type { LayoutContext, LegendEntry, NormalizeContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 
 /**
  * 2D histogram: two numeric variables binned into a grid of cells, each colored
@@ -53,6 +55,15 @@ export interface Histogram2DSeriesOptions extends Omit<BaseSeriesOptions, 'type'
   showValues?: boolean;
   /** Number format for bin edges in tooltips. */
   binFormat?: NumberFormat;
+  /**
+   * Where values are counted: 'cpu', 'gpu' (WebGPU compute), or 'auto' (the GPU from `gpuThreshold`
+   * values when the chart's device can compute). Counts are identical either way. The GPU result arrives
+   * a moment after the layout and is cached by the identity of `x` / `y` (or `data`): pass new arrays
+   * when the values change. Default 'auto'.
+   */
+  binning?: BinningMode;
+  /** Values from which 'auto' bins on the GPU. Default 250,000. */
+  gpuThreshold?: number;
 }
 
 /** Datum attached to every cell. */
@@ -71,32 +82,20 @@ export interface Histogram2DDatum extends Datum {
 type H2Opts = Histogram2DSeriesOptions & BaseSeriesOptions;
 type H2Series = ResolvedSeries<H2Opts>;
 
-/** Bin index of `v` for `edges`, or -1 outside them. */
-function indexer(edges: Float64Array): (v: number) => number {
-  const nb = edges.length - 1;
-  const e0 = edges[0];
-  const eN = edges[nb];
-  const w = (eN - e0) / nb;
-  let uniform = true;
-  for (let i = 1; i < nb && uniform; i++) if (Math.abs(edges[i] - e0 - w * i) > Math.abs(w) * 1e-6) uniform = false;
-  const scale = nb / (eN - e0);
-  return (v) => {
-    if (!(v >= e0 && v <= eN)) return -1;
-    if (uniform) {
-      let k = Math.floor((v - e0) * scale);
-      if (k >= nb) k = nb - 1;
-      if (k < nb - 1 && v >= edges[k + 1]) k++;
-      else if (k > 0 && v < edges[k]) k--;
-      return k;
-    }
-    let a = 0;
-    let b = nb;
-    while (a < b) {
-      const m = (a + b) >>> 1;
-      if (edges[m + 1] <= v) a = m + 1;
-      else b = m;
-    }
-    return a >= nb ? nb - 1 : a;
+/**
+ * Cache identity and device for layout-time binning: the x / y arrays, or the rows and field names.
+ * The chart's normalize context may carry its device and a relayout hook (`BinningHost`).
+ * @internal
+ */
+export function layoutHost(o: { x?: ArrayLike<number>; y?: ArrayLike<number>; xField?: string; yField?: string; dimension?: string; metric?: string }, rows: ReadonlyArray<Datum>, ctx: NormalizeContext): Bin2DLayoutHost {
+  const h = ctx as NormalizeContext & BinningHost;
+  const arrays = !!(o.x && o.y);
+  return {
+    device: h.device,
+    relayout: h.relayout,
+    owner: (arrays ? o.x : rows) as object,
+    ident: arrays ? o.y : undefined,
+    sig: arrays ? '' : `${o.xField ?? o.dimension ?? 'x'}|${o.yField ?? o.metric ?? 'y'}`,
   };
 }
 
@@ -120,30 +119,43 @@ export interface Histogram2DBins {
   /** Row-major counts: `counts[iy * nx + ix]`. */
   counts: Float64Array;
   total: number;
+  /** Where the counts were computed. */
+  backend?: 'gpu' | 'cpu';
+  /** A GPU job is still running: these are the previous result (or empty). */
+  pending?: boolean;
 }
 
-/** Bins pairs of values into a grid. One pass, no allocation per value. */
-export function binValues2D(xs: ArrayLike<number>, ys: ArrayLike<number>, o: Omit<Histogram2DSeriesOptions, 'type'> = {}): Histogram2DBins {
+/** Options of `binValues2D`: the series options that pick the bins (others are ignored). */
+export type Bin2DOptions = Omit<Histogram2DSeriesOptions, 'type'>;
+
+/**
+ * Layout-time binning on a chart's device (see `binForLayout`): `owner` / `ident` identify the data
+ * for the cache, `sig` anything else that changes the values (field names).
+ * @internal
+ */
+export interface Bin2DLayoutHost extends BinningHost {
+  owner: object;
+  ident?: unknown;
+  sig?: string;
+}
+
+/**
+ * Bins pairs of values into a grid. One pass, no allocation per value. With a layout host (series) the
+ * counts may come from the GPU (`binning`); called directly, it always counts on the CPU.
+ */
+export function binValues2D(xs: ArrayLike<number>, ys: ArrayLike<number>, o: Bin2DOptions = {}, host?: Bin2DLayoutHost): Histogram2DBins {
   const ex = computeEdges([xs], { bins: o.binsX ?? o.bins, binMethod: o.binMethod, domain: o.domainX, nice: o.nice });
   const ey = computeEdges([ys], { bins: o.binsY ?? o.bins, binMethod: o.binMethod, domain: o.domainY, nice: o.nice });
-  const nx = Math.max(0, ex.edges.length - 1);
-  const ny = Math.max(0, ey.edges.length - 1);
-  const counts = new Float64Array(nx * ny);
-  let total = 0;
-  if (nx && ny) {
-    const ix = indexer(ex.edges);
-    const iy = indexer(ey.edges);
-    const n = Math.min(xs.length, ys.length);
-    for (let i = 0; i < n; i++) {
-      const a = ix(xs[i]);
-      if (a < 0) continue;
-      const b = iy(ys[i]);
-      if (b < 0) continue;
-      counts[b * nx + a]++;
-      total++;
-    }
+  const edges = { xEdges: ex.edges, yEdges: ey.edges };
+  const points = { x: xs, y: ys };
+  if (!host) {
+    const r = binPoints2DSync(points, edges);
+    return { ...edges, counts: Float64Array.from(r.counts), total: r.total, backend: 'cpu' };
   }
-  return { xEdges: ex.edges, yEdges: ey.edges, counts, total };
+  const sig = `${host.sig ?? ''}|${Math.min(xs.length, ys.length)}|${ex.edges.join(',')}|${ey.edges.join(',')}`;
+  const r = binForLayout(host.owner, host.ident, sig, points, edges, { mode: o.binning, gpuThreshold: o.gpuThreshold }, host);
+  if (!r) return { ...edges, counts: new Float64Array((ex.edges.length - 1) * (ey.edges.length - 1)), total: 0, backend: 'gpu', pending: true };
+  return { ...r.edges, counts: Float64Array.from(r.counts), total: r.total, backend: r.backend, pending: r.stale };
 }
 
 /** Maps a cell value to the color ramp (linear, sqrt or log). */
@@ -226,7 +238,7 @@ export const histogram2dSeries: SeriesDefinition<H2Opts> = {
   normalize(o, ctx) {
     const rows = (Array.isArray(o.data) ? o.data : (ctx.data ?? [])) as ReadonlyArray<Datum>;
     const { xs, ys } = valuesOf(o, rows);
-    const bins = binValues2D(xs, ys, o);
+    const bins = binValues2D(xs, ys, o, layoutHost(o, rows, ctx));
     const nx = bins.xEdges.length - 1;
     const ny = bins.yEdges.length - 1;
     const mode = o.normalize ?? 'count';
@@ -284,17 +296,19 @@ export const histogram2dSeries: SeriesDefinition<H2Opts> = {
     const d = p.datum as Histogram2DDatum | undefined;
     if (!d) return s.label;
     const e = (v: number) => f.number(v, s.options.binFormat);
-    return `x ${e(d.x0)} to ${e(d.x1)}, y ${e(d.y0)} to ${e(d.y1)}: ${cellValueText(s, d, f)}`;
+    const m = currentMessages();
+    return m.histogram2dItem({ x: m.range(e(d.x0), e(d.x1)), y: m.range(e(d.y0), e(d.y1)), value: cellValueText(s, d, f) });
   },
   spatialNavigation: true,
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const ds = s.points.map((p) => p.datum as Histogram2DDatum);
-      if (!ds.length) return `${s.label}: no values.`;
+      const m = currentMessages();
+      if (!ds.length) return m.seriesNoValues(s.label);
       const total = ds.reduce((a, d) => a + d.count, 0);
       const top = ds.reduce((a, d) => (d.count > a.count ? d : a), ds[0]);
       const e = (v: number) => f.number(v, s.options.binFormat);
-      return `${f.number(total)} pairs of values in ${plural(ds.length, 'cell')}; the busiest cell is x ${e(top.x0)} to ${e(top.x1)}, y ${e(top.y0)} to ${e(top.y1)} with ${f.number(top.count)}.`;
+      return m.histogram2dSummary({ pairs: f.number(total), cells: plural(ds.length, 'cell'), x: m.range(e(top.x0), e(top.x1)), y: m.range(e(top.y0), e(top.y1)), count: f.number(top.count) });
     }),
   createRenderer: (d: GpuDevice) => new Histogram2DRenderer(d),
 };

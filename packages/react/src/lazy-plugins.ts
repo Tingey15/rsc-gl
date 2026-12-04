@@ -1,4 +1,4 @@
-import { annotationsPlugin, marqueePlugin, toolbarPlugin, zoomPlugin, type MarqueeOptions, type ChartOptions, type ChartPlugin } from '@rsc-gl/core';
+import { annotationsPlugin, marqueePlugin, toolbarPlugin, zoomPlugin, type MarqueeOptions, type ChartOptions, type ChartPlugin, type ToolbarItem, type ToolbarOptions } from '@rsc-gl/core';
 
 /**
  * Optional plugins, loaded with a dynamic import only when a chart's options
@@ -10,19 +10,40 @@ const latestMarquee = (o: ChartOptions) => {
   return typeof b === 'object' ? b : undefined;
 };
 
-/** Lets marquee callbacks read the chart's current options instead of the ones at creation. */
+const latestToolbar = (o: ChartOptions): ToolbarOptions | undefined => {
+  const t = (latestOptions.get(o)?.() ?? o).toolbar;
+  return typeof t === 'object' ? t : undefined;
+};
+
+/** Lets marquee and toolbar callbacks read the chart's current options instead of the ones at creation. */
 export function trackOptions(o: ChartOptions, get: () => ChartOptions): void {
   latestOptions.set(o, get);
+}
+
+/** Zoom plugin settings from the axes: the slider if any axis asks for it; wheel and pinch from the first zooming axis. */
+export function zoomSettings(o: ChartOptions): { slider: boolean; wheel?: boolean | 'always' | 'focus'; pinch?: boolean } {
+  const objs = (o.xAxis ?? []).map((a) => a.zoom).filter((z) => typeof z === 'object');
+  return { slider: objs.some((z) => z.slider), wheel: objs[0]?.wheel, pinch: objs[0]?.pinch };
 }
 
 export function createLazyPlugins(o: ChartOptions, names: string[]): ChartPlugin[] {
   const out: ChartPlugin[] = [];
   for (const n of names) {
     if (n === 'zoom') {
-      const zoomAxes = (o.xAxis ?? []).filter((a) => a.zoom);
-      out.push(zoomPlugin({ slider: zoomAxes.some((a) => typeof a.zoom === 'object' && a.zoom.slider) }));
+      out.push(zoomPlugin(zoomSettings(o)));
     } else if (n === 'annotations') out.push(annotationsPlugin());
-    else if (n === 'toolbar') out.push(toolbarPlugin(typeof o.toolbar === 'object' ? o.toolbar : {}));
+    else if (n === 'toolbar') {
+      const t: ToolbarOptions = typeof o.toolbar === 'object' ? o.toolbar : {};
+      // Custom actions call the latest handler with the same id (inline handlers change identity on re-render).
+      const live = (item: ToolbarItem): ToolbarItem => ({
+        ...item,
+        onClick: (c) => {
+          const cur = latestToolbar(o)?.items?.find((i): i is ToolbarItem => typeof i === 'object' && i.id === item.id);
+          (cur ?? item).onClick(c);
+        },
+      });
+      out.push(toolbarPlugin({ ...t, items: t.items?.map((i) => (typeof i === 'string' ? i : live(i))) }));
+    }
     else if (n === 'marquee') {
       const opts: MarqueeOptions = typeof o.marquee === 'object' ? o.marquee : {};
       // Callbacks may change identity on re-render: always call the latest ones.

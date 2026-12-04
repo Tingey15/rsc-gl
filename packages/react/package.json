@@ -2,17 +2,60 @@
   "name": "@rsc-gl/react",
   "version": "0.1.0",
   "description": "React bindings for the GPU charting engine: composable children API and props-driven chart components.",
+  "keywords": [
+    "react",
+    "charts",
+    "chart",
+    "data-visualization",
+    "dataviz",
+    "webgpu",
+    "webgl2",
+    "d3",
+    "react-component"
+  ],
+  "homepage": "https://tingey15.github.io/rsc-gl/",
+  "bugs": {
+    "url": "https://github.com/Tingey15/rsc-gl/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tingey15/rsc-gl.git",
+    "directory": "packages/react"
+  },
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "@rsc-gl/source": "./src/index.ts", "default": "./dist/index.js" },
-    "./*": { "types": "./dist/*.d.ts", "@rsc-gl/source": "./src/*.tsx", "default": "./dist/*.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@rsc-gl/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./equal": {
+      "types": "./dist/equal.d.ts",
+      "@rsc-gl/source": "./src/equal.ts",
+      "default": "./dist/equal.js"
+    },
+    "./lazy-plugins": {
+      "types": "./dist/lazy-plugins.d.ts",
+      "@rsc-gl/source": "./src/lazy-plugins.ts",
+      "default": "./dist/lazy-plugins.js"
+    },
+    "./package.json": "./package.json"
   },
-  "files": ["dist", "src"],
+  "files": [
+    "dist",
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.map"
+  ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b && node ../../scripts/fix-dist-imports.mjs",
+    "prepack": "node ../../scripts/pack-manifest.mjs clean && npm run build && node ../../scripts/pack-manifest.mjs prepack",
+    "postpack": "node ../../scripts/pack-manifest.mjs postpack"
   },
   "dependencies": {
     "@rsc-gl/core": "0.1.0",
@@ -21,5 +64,8 @@
   "peerDependencies": {
     "react": ">=18",
     "react-dom": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

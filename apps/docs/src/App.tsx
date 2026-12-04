@@ -138,9 +138,15 @@ export function App() {
   const path = usePath();
   useLinkInterception();
   const [scheme, setScheme] = useState<'light' | 'dark'>(() => (localStorageGet('scheme') as 'light' | 'dark') ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  // `?backend=webgl2` (or any site backend) overrides the saved choice for this visit without saving it; browser tests use it.
+  const [urlBackend] = useState<SiteBackend | null>(() => {
+    const q = new URLSearchParams(location.search).get('backend');
+    return q && Object.hasOwn(BACKEND_LABELS, q) ? (q as SiteBackend) : null;
+  });
   const [backend, setBackend] = useState<SiteBackend>(() => {
+    if (urlBackend) return urlBackend;
     const saved = localStorageGet('backend');
-    return saved && saved in BACKEND_LABELS ? (saved as SiteBackend) : 'auto';
+    return saved && Object.hasOwn(BACKEND_LABELS, saved) ? (saved as SiteBackend) : 'auto';
   });
   const [activeBackend, setActiveBackend] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -169,7 +175,9 @@ export function App() {
     document.documentElement.dataset.theme = scheme;
     localStorageSet('scheme', scheme);
   }, [scheme]);
-  useEffect(() => localStorageSet('backend', backend), [backend]);
+  useEffect(() => {
+    if (backend !== urlBackend) localStorageSet('backend', backend);
+  }, [backend, urlBackend]);
 
   const route = ROUTES.find((r) => r.path === path) ?? ROUTES.find((r) => r.path === '/')!;
   const site: SiteSettings = useMemo(

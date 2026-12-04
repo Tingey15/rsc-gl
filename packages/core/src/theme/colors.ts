@@ -241,6 +241,12 @@ export const PALETTES: Record<string, string[]> = {
   ember: ['#7a0403', '#c42503', '#f07e1a', '#fbb61a', '#fde725', '#a8db34', '#35b779', '#2a788e'],
   pastel: ['#8fb8ff', '#ffb38a', '#8fe0c5', '#f5a3d0', '#c4b0f5', '#ffe08a', '#9ad7ec', '#f5a3ad'],
   monoBlue: ['#0d2b6b', '#1b4597', '#2f62c4', '#4f80e0', '#7ea2ec', '#adc5f4', '#d6e2fa'],
+  /**
+   * Okabe–Ito: eight colours that stay distinct with the common forms of colour-vision deficiency. The
+   * original's black is replaced by a mid grey so the palette works on light and dark backgrounds. The yellow
+   * has low contrast on white: pair it with labels or patterns for thin marks.
+   */
+  okabeIto: ['#e69f00', '#56b4e9', '#009e73', '#f0e442', '#0072b2', '#d55e00', '#cc79a7', '#999999'],
 };
 
 /** Linear RGB interpolation through a list of CSS colours. */
@@ -404,4 +410,16 @@ export function luminance(c: RGBA): number {
 
 export function contrastText(bg: RGBA): string {
   return luminance(bg) > 0.4 ? '#1d1d1f' : '#ffffff';
+}
+
+/** WCAG contrast ratio (1 to 21) between two opaque colors (alpha is ignored). */
+export function contrastRatio(a: RGBA | string, b: RGBA | string): number {
+  const la = luminance(typeof a === 'string' ? parseCss(a) : a);
+  const lb = luminance(typeof b === 'string' ? parseCss(b) : b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Near-black or white, whichever contrasts more with `fill` (badge and chip text). */
+export function readableTextOn(fill: RGBA | string, dark = '#111114', light = '#ffffff'): string {
+  return contrastRatio(fill, dark) >= contrastRatio(fill, light) ? dark : light;
 }

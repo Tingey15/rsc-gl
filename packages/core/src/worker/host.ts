@@ -1,7 +1,7 @@
 import { layoutBox } from '../chart/layout-box';
-import { injectStyles } from '../components/styles';
+import { applyDataStyles, injectStyles } from '../components/styles';
 import type { ChartOptions } from '../types';
-import { cloneable, type FromWorker, type ToWorker, type WorkerTooltip } from './protocol';
+import { cloneable, transferables, type FromWorker, type ToWorker, type WorkerTooltip } from './protocol';
 
 export interface WorkerChartOptions {
   /** Force a backend inside the worker. */
@@ -10,6 +10,13 @@ export interface WorkerChartOptions {
   onError?: (message: string) => void;
   /** Frames rendered per second inside the worker (reported once a second). */
   onFrameStats?: (stats: { fps: number; frameMs: number }) => void;
+  /**
+   * Transfer the typed arrays in `options` (e.g. scatter `positions`) to the worker
+   * instead of copying them, at construction and on every `setOptions`. Faster for large
+   * data, but the page's arrays become detached (empty) afterwards: pass fresh arrays each
+   * time and do not read them again. Default false. `setOptions` can also opt in per call.
+   */
+  transferArrays?: boolean;
 }
 
 /**
@@ -32,7 +39,7 @@ export class WorkerChart {
     options: ChartOptions,
     private readonly config: WorkerChartOptions = {},
   ) {
-    injectStyles(container.ownerDocument);
+    injectStyles(container, options.nonce);
     if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
     this.canvas = document.createElement('canvas');
     Object.assign(this.canvas.style, { width: '100%', height: '100%', display: 'block' });
@@ -45,7 +52,8 @@ export class WorkerChart {
     container.append(this.canvas, this.tip);
     const r = layoutBox(container);
     const off = this.canvas.transferControlToOffscreen();
-    this.send({ type: 'init', canvas: off, width: r.width, height: r.height, dpr: window.devicePixelRatio || 1, options: cloneable(options), prefer: config.prefer }, [off]);
+    const init = cloneable(options);
+    this.send({ type: 'init', canvas: off, width: r.width, height: r.height, dpr: window.devicePixelRatio || 1, options: init, prefer: config.prefer }, [off, ...(config.transferArrays ? transferables(init) : [])]);
 
     this.onMessage = (e) => {
       const m = e.data;
@@ -90,19 +98,29 @@ export class WorkerChart {
       return;
     }
     const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!);
-    this.tip.innerHTML = `${t.header ? `<div class="rgl-tooltip-header">${esc(t.header)}</div>` : ''}<div class="rgl-tooltip-row"><span class="rgl-tooltip-swatch" style="background:${esc(t.color)}"></span><span>${esc(t.label)}</span><b style="margin-left:12px">${esc(t.value)}</b></div>`;
+    this.tip.innerHTML = `${t.header ? `<div class="rgl-tooltip-header">${esc(t.header)}</div>` : ''}<div class="rgl-tooltip-row"><span class="rgl-tooltip-swatch" data-rgl-bg="${esc(t.color).replace(/"/g, '&quot;')}"></span><span class="rgl-tooltip-label">${esc(t.label)}</span><b class="rgl-tooltip-value">${esc(t.value)}</b></div>`;
+    applyDataStyles(this.tip);
     const w = this.container.clientWidth;
     this.tip.style.left = `${Math.min(Math.max(4, t.x - this.tip.offsetWidth / 2), w - this.tip.offsetWidth - 4)}px`;
     this.tip.style.top = `${Math.max(4, t.y - this.tip.offsetHeight - 12)}px`;
     this.tip.style.opacity = '1';
   }
 
-  setOptions(options: ChartOptions, animate = true): void {
-    this.send({ type: 'options', options: cloneable(options), animate });
+  /**
+   * Sends new options to the worker. With `transfer` (default: the `transferArrays`
+   * option), typed arrays are moved rather than copied and become detached on this side.
+   */
+  setOptions(options: ChartOptions, animate = true, transfer = this.config.transferArrays ?? false): void {
+    const next = cloneable(options);
+    this.send({ type: 'options', options: next, animate }, transfer ? transferables(next) : []);
   }
 
-  appendData(seriesIndex: number, values: unknown[], maxPoints?: number): void {
-    this.send({ type: 'append', seriesIndex, values, maxPoints });
+  /**
+   * Streams values into a series in the worker. For a line series given as `columns`, `values` are the new y
+   * values and `x` the matching x values.
+   */
+  appendData(seriesIndex: number, values: unknown[], maxPoints?: number, x?: unknown[]): void {
+    this.send({ type: 'append', seriesIndex, values, maxPoints, ...(x ? { x } : {}) });
   }
 
   destroy(): void {

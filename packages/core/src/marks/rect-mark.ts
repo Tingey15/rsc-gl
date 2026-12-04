@@ -1,6 +1,7 @@
 import type { GpuUniforms, PipelineDescriptor } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
+import { PATTERN_GLSL, PATTERN_WGSL, patternPaint, writePattern, type MarkPattern } from './pattern';
 import { roundRectPath } from '../svg/svg';
 import { paintAttrs, type SvgNode } from '../svg/nodes';
 import { InstanceMark, QUAD_LAYOUT, lerpColor, lerpN, packColor, type AttributeSpec, type FrameState } from './instance-mark';
@@ -19,10 +20,12 @@ export interface RectAttrs {
   radius: number;
   /** Bitmask of rounded corners: 1 top-left, 2 top-right, 4 bottom-right, 8 bottom-left. */
   corners: number;
+  /** Pattern drawn over the fill (see `marks/pattern.ts`); it does not animate. */
+  pattern?: MarkPattern | null;
 }
 
-// Layout: from(4) to(4) colorFrom(1) colorTo(1) key(2) delay(1) radius(1) corners(1) = 15 floats
-const STRIDE = 15;
+// Layout: from(4) to(4) colorFrom(1) colorTo(1) key(2) delay(1) radius(1) corners(1) pattern(2) patternColor(1) = 18 floats
+const STRIDE = 18;
 
 const attributes: AttributeSpec<RectAttrs> = {
   floatsPerInstance: STRIDE,
@@ -42,6 +45,7 @@ const attributes: AttributeSpec<RectAttrs> = {
     f[o + 12] = delay;
     f[o + 13] = b.radius;
     f[o + 14] = b.corners;
+    writePattern(f, u, o + 15, b.pattern);
   },
   lerp(a, b, t) {
     return {
@@ -52,6 +56,7 @@ const attributes: AttributeSpec<RectAttrs> = {
       color: lerpColor(a.color, b.color, t),
       radius: b.radius,
       corners: b.corners,
+      pattern: b.pattern,
     };
   },
   faded(v) {
@@ -85,16 +90,26 @@ layout(location = 4) in vec4 a_colorTo;
 layout(location = 5) in vec2 a_key;
 layout(location = 6) in float a_delay;
 layout(location = 7) in vec2 a_radius;
+layout(location = 8) in vec2 a_pattern;
+layout(location = 9) in vec4 a_patColor;
 out vec2 v_local;
 out vec2 v_half;
 out vec4 v_color;
 out vec4 v_radii;
+out vec2 v_px;
+flat out vec4 v_pat;
+flat out vec4 v_patColor;
+flat out float v_fade;
+${PATTERN_GLSL}
 void main() {
   float t = localT(a_delay);
   vec4 r = mix(a_from, a_to, t);
   vec4 c = mix(a_colorFrom, a_colorTo, t);
-  vec2 pos = r.xy + min(r.zw, vec2(0.0));
-  vec2 size = abs(r.zw);
+  // Both corners go through the view transform (bars widen when zoomed in); stroke and radius stay in pixels.
+  vec2 c0 = viewPx(r.xy);
+  vec2 c1 = viewPx(r.xy + r.zw);
+  vec2 pos = min(c0, c1);
+  vec2 size = abs(c1 - c0);
   float m = hlMatch(a_key);
   // Hover lift: grow highlighted items slightly.
   size += m * u.hover.x * 2.0;
@@ -103,7 +118,11 @@ void main() {
   vec2 p = pos - pad + a_quad * (size + 2.0 * pad);
   v_local = p - (pos + size * 0.5);
   v_half = size * 0.5;
-  v_color = vec4(c.rgb, c.a * fadeFor(a_key) * u.opacity);
+  v_fade = fadeFor(a_key) * u.opacity;
+  v_color = vec4(c.rgb, c.a * v_fade);
+  v_px = p;
+  v_pat = decodePattern(a_pattern);
+  v_patColor = a_patColor;
   float rad = min(a_radius.x, min(v_half.x, v_half.y));
   float k = a_radius.y;
   v_radii = vec4(
@@ -121,7 +140,12 @@ in vec2 v_local;
 in vec2 v_half;
 in vec4 v_color;
 in vec4 v_radii;
+in vec2 v_px;
+flat in vec4 v_pat;
+flat in vec4 v_patColor;
+flat in float v_fade;
 out vec4 outColor;
+${PATTERN_GLSL}
 float sdRoundBox(vec2 p, vec2 b, vec4 r) {
   float rr = p.x > 0.0 ? (p.y > 0.0 ? r.z : r.y) : (p.y > 0.0 ? r.w : r.x);
   vec2 q = abs(p) - b + rr;
@@ -131,7 +155,8 @@ void main() {
   float d = sdRoundBox(v_local, v_half, v_radii);
   float total = clamp(0.5 - d * u.dpr, 0.0, 1.0);
   float inner = clamp(0.5 - (d + u.style.x) * u.dpr, 0.0, 1.0);
-  vec4 fill = vec4(v_color.rgb * v_color.a, v_color.a) * inner;
+  // The pattern sits in screen pixels: it keeps its size while zooming.
+  vec4 fill = patternOver(vec4(v_color.rgb * v_color.a, v_color.a), v_px, v_pat, v_patColor, v_fade) * inner;
   vec4 stroke = vec4(u.stroke.rgb * u.stroke.a, u.stroke.a) * (total - inner) * v_color.a;
   outColor = fill + stroke;
   if (outColor.a <= 0.0) discard;
@@ -147,7 +172,12 @@ struct VsOut {
   @location(1) halfSize: vec2f,
   @location(2) color: vec4f,
   @location(3) radii: vec4f,
+  @location(4) px: vec2f,
+  @location(5) @interpolate(flat) pat: vec4f,
+  @location(6) @interpolate(flat) patColor: vec4f,
+  @location(7) @interpolate(flat) fade: f32,
 };
+${PATTERN_WGSL}
 @vertex
 fn vs_main(
   @location(0) quad: vec2f,
@@ -158,13 +188,17 @@ fn vs_main(
   @location(5) key: vec2f,
   @location(6) delay: f32,
   @location(7) radius: vec2f,
+  @location(8) pattern: vec2f,
+  @location(9) patColor: vec4f,
 ) -> VsOut {
   var o: VsOut;
   let t = localT(delay);
   let r = mix(rFrom, rTo, t);
   let c = mix(colorFrom, colorTo, t);
-  var pos = r.xy + min(r.zw, vec2f(0.0));
-  var size = abs(r.zw);
+  let c0 = viewPx(r.xy);
+  let c1 = viewPx(r.xy + r.zw);
+  var pos = min(c0, c1);
+  var size = abs(c1 - c0);
   let m = hlMatch(key);
   size += m * u.hover.x * 2.0;
   pos -= vec2f(m * u.hover.x);
@@ -172,7 +206,11 @@ fn vs_main(
   let p = pos - vec2f(pad) + quad * (size + 2.0 * pad);
   o.localPos = p - (pos + size * 0.5);
   o.halfSize = size * 0.5;
-  o.color = vec4f(c.rgb, c.a * fadeFor(key) * u.opacity);
+  o.fade = fadeFor(key) * u.opacity;
+  o.color = vec4f(c.rgb, c.a * o.fade);
+  o.px = p;
+  o.pat = decodePattern(pattern);
+  o.patColor = patColor;
   let rad = min(radius.x, min(o.halfSize.x, o.halfSize.y));
   let k = radius.y;
   o.radii = vec4f(
@@ -193,7 +231,7 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
   let d = sdRoundBox(vin.localPos, vin.halfSize, vin.radii);
   let total = clamp(0.5 - d * u.dpr, 0.0, 1.0);
   let inner = clamp(0.5 - (d + u.style.x) * u.dpr, 0.0, 1.0);
-  let fill = vec4f(vin.color.rgb * vin.color.a, vin.color.a) * inner;
+  let fill = patternOver(vec4f(vin.color.rgb * vin.color.a, vin.color.a), vin.px, vin.pat, vin.patColor, vin.fade) * inner;
   let stroke = vec4f(u.stroke.rgb * u.stroke.a, u.stroke.a) * (total - inner) * vin.color.a;
   let outColor = fill + stroke;
   if (outColor.a <= 0.0) { discard; }
@@ -244,6 +282,8 @@ export class RectMark extends InstanceMark<RectAttrs> {
             { name: 'a_key', location: 5, format: 'float32x2', offset: 40 },
             { name: 'a_delay', location: 6, format: 'float32', offset: 48 },
             { name: 'a_radius', location: 7, format: 'float32x2', offset: 52 },
+            { name: 'a_pattern', location: 8, format: 'float32x2', offset: 60 },
+            { name: 'a_patColor', location: 9, format: 'unorm8x4', offset: 68 },
           ],
         },
       ],
@@ -264,9 +304,11 @@ export class RectMark extends InstanceMark<RectAttrs> {
     const rad = Math.min(r.radius, w / 2, h / 2);
     const k = r.corners;
     const radii: [number, number, number, number] = [k & 1 ? rad : 0, k & 2 ? rad : 0, k & 4 ? rad : 0, k & 8 ? rad : 0];
-    const attrs: Record<string, string | number> = { d: roundRectPath(x, y, w, h, radii), ...paintAttrs('fill', r.color, this.opacity) };
+    const d = roundRectPath(x, y, w, h, radii);
+    const paint = r.pattern ? patternPaint(r.pattern, r.color, this.opacity) : null;
+    const attrs: Record<string, string | number> = { d, ...(paint ? paint.attrs : paintAttrs('fill', r.color, this.opacity)) };
     if (sw > 0 && this.style.strokeColor[3] > 0) Object.assign(attrs, paintAttrs('stroke', this.style.strokeColor), { 'stroke-width': sw });
-    return { tag: 'path', attrs };
+    return paint ? { tag: 'path', attrs, pattern: paint.pattern } : { tag: 'path', attrs };
   }
 
   protected setUniforms(u: GpuUniforms, _frame: FrameState): void {

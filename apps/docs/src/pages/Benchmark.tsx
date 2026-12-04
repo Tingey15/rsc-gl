@@ -1,5 +1,5 @@
 import { withBase } from '../base';
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { RenderEngine } from '@rsc-gl/core';
 import { BarChart, ChartsEngineProvider, LineChart, ScatterChart, type ChartHandle } from '@rsc-gl/react';
 import { d3CanvasBackend, d3SvgBackend } from '@rsc-gl/core/d3';
@@ -32,7 +32,7 @@ type Lib = typeof OURS | typeof D3 | typeof LEGACY;
 const LIBS: Lib[] = [OURS, D3, LEGACY];
 const STORAGE_KEY = 'rsc-gl-bench-results-v2';
 /** Bumped whenever the harness changes what or how it measures; stored results from older versions are dropped. */
-const HARNESS_VERSION = 6;
+const HARNESS_VERSION = 7;
 /** Rounds per library: multiples of 6 cycle through every ordering of three libraries equally often. */
 const ROUND_OPTIONS = [1, 6, 12, 18, 24];
 
@@ -72,7 +72,7 @@ const METRICS: MetricDef[] = [
     label: 'First paint',
     unit: 'ms',
     better: 'lower',
-    help: 'Mount to the second frame after the chart reports its first render. In the grid scenarios, until the last of the N charts has painted.',
+    help: 'Mount to the second frame after the chart reports its first render; for RSC-GL, also until the GPU has finished the submitted work (WebGPU onSubmittedWorkDone, WebGL2 fence). In the grid scenarios, until the last of the N charts has painted.',
   },
   {
     key: 'blocked',
@@ -478,6 +478,51 @@ const frames = async (n: number) => {
   for (let i = 0; i < n; i++) t = await nextFrame();
   return t;
 };
+
+/** Yields one task (no timer clamping), so WebGL fence status can update between polls. */
+const yieldTask = () =>
+  new Promise<void>((r) => {
+    const c = new MessageChannel();
+    c.port1.onmessage = () => r();
+    c.port2.postMessage(null);
+  });
+
+/** Resolves when every WebGL2 command issued so far has finished on the GPU (a fence, polled once per task). */
+async function glFinished(gl: WebGL2RenderingContext, maxMs = 5_000): Promise<void> {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) return;
+  gl.flush();
+  const deadline = performance.now() + maxMs;
+  try {
+    for (;;) {
+      const s = gl.clientWaitSync(sync, 0, 0);
+      if (s !== gl.TIMEOUT_EXPIRED || performance.now() > deadline) return;
+      await yieldTask();
+    }
+  } finally {
+    gl.deleteSync(sync);
+  }
+}
+
+/**
+ * Waits until the GPU has finished all work RSC-GL has submitted: `queue.onSubmittedWorkDone()` on WebGPU, a
+ * fence on WebGL2. The devices are reached through the page's render engines. D3 engines hold no GPU device.
+ */
+async function rscGlGpuIdle(): Promise<void> {
+  await Promise.all(
+    RenderEngine.all()
+      .filter((e) => e.gpu && e.size > 0)
+      .map(async (e) => {
+        const device = (await e.getDevice()) as unknown as {
+          type: string;
+          gpu?: { queue: { onSubmittedWorkDone(): Promise<void> } };
+          gl?: WebGL2RenderingContext;
+        };
+        if (device.type === 'webgpu' && device.gpu) await device.gpu.queue.onSubmittedWorkDone();
+        else if (device.type === 'webgl2' && device.gl) await glFinished(device.gl);
+      }),
+  );
+}
 
 /** Whether the browser reports long animation frames (which include rendering work that long tasks miss). */
 const LOAF = typeof PerformanceObserver !== 'undefined' && (PerformanceObserver.supportedEntryTypes ?? []).includes('long-animation-frame');
@@ -1136,6 +1181,8 @@ export function BenchmarkPage() {
     }
     // End on the same frame for everyone: the frame after the one that draws the chart.
     await frames(readyInFrame.current ? 1 : 2);
+    // RSC-GL: also wait for the GPU to finish executing what that frame submitted, so GPU time counts.
+    if (lib === OURS) await rscGlGpuIdle();
     push('firstPaint', performance.now() - t0);
     const lt = stopLong();
     push('blocked', lt.total);
@@ -1672,7 +1719,7 @@ export function BenchmarkPage() {
           Remaining differences: RSC-GL and RSC-D3 read scatter points from a typed array (their documented fast path for large data); above 20,000 points
           RSC-D3 draws an evenly thinned 20,000 per series, so at 100,000+ it draws fewer marks than the other two. Their line sampling is off by default here
           so every library draws every vertex; turn it on to see the default behavior. On line hover RSC-GL and RSC-D3 also draw a crosshair and React Spectrum
-          Charts a rule; they fade marks over 180 ms and stop highlighting beyond 30 px from a point. Timings end when the main thread presents a frame; GPU and rasterization work finishing later is not captured. The page runs as a
+          Charts a rule; they fade marks over 180 ms and stop highlighting beyond 30 px from a point. React Spectrum Charts 1.53.1 has no animation option: it draws without transitions, and RSC-GL and RSC-D3 run with animation off (<code>skipAnimation</code>). First paint for RSC-GL ends only when the GPU has finished the submitted work (WebGPU <code>onSubmittedWorkDone</code>, a WebGL2 fence); other timings end when the main thread presents a frame, so GPU work and the browser rasterizing SVG or Canvas content after that is not captured. The page runs as a
           development build; production builds are faster for all three.
         </li>
       </ul>

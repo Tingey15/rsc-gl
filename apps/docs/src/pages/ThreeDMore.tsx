@@ -24,7 +24,7 @@ import ContourSurface3D from '../demos/three3/ContourSurface3D';
 import ContourSurface3DSrc from '../demos/three3/ContourSurface3D.tsx?raw';
 import { chartPage } from './MoreCharts';
 
-const orbit = 'Drag to orbit, scroll to zoom; hover for details. ';
+const orbit = 'Drag to orbit, Ctrl / ⌘ + scroll or pinch to zoom; hover for details. ';
 
 export const ShapedBars3DPage = chartPage('3D shaped & stacked bars', `${orbit}Bars can be boxes, cylinders, cones or pyramids, and layers can stack. Switching shapes morphs the geometry on the GPU.`, [{ title: 'ShapedBars3D.tsx', code: ShapedBars3DSrc, C: ShapedBars3D }], [
   { name: 'shape', type: "'box' | 'cylinder' | 'cone' | 'pyramid'", default: "'box'", description: 'Bar geometry (Bar3DChart and StackedBar3DChart).' },

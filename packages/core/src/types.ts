@@ -6,6 +6,7 @@ import type { ChartTheme } from './theme/theme';
 import type { ColorScheme, RGBA } from './theme/colors';
 import type { LineType, LineWidth, SymbolSize } from './theme/theme';
 import type { SymbolShape } from './marks/point-mark';
+import type { PatternInput, PatternsMode, SeriesPatternOption } from './marks/pattern';
 
 export type Datum = Record<string, unknown>;
 
@@ -75,9 +76,51 @@ export interface BaseSeriesOptions {
   /** CSS cursor while an item of this series is under the pointer (e.g. 'pointer' for clickable marks). */
   cursor?: string;
   animation?: boolean | Partial<TransitionOptions>;
+  /**
+   * Pattern fill (stripes, dots, crosshatch...) over the fill color of bars, slices, areas and other filled
+   * marks: a name, `{ type, color, background, scale, angle }`, or a function picking one per item (null for
+   * none). `'none'` keeps the series plain under `patterns: 'auto'`.
+   */
+  pattern?: SeriesPatternOption;
 }
 
-export interface BarSeriesOptions extends BaseSeriesOptions {
+/**
+ * Error bar / interval input for `errorY` / `errorX`:
+ * - a number: the same ± error for every item;
+ * - a field name: each row's ± error;
+ * - an array (data order): a ± error per item, or `[low, high]` bounds per item (`null` skips an item);
+ * - `{ low, high }`: fields holding each row's lower and upper bound (e.g. a confidence interval).
+ * Bounds are absolute values on the axis; a ± error is added to and subtracted from the value.
+ */
+export type ErrorInput = number | string | ReadonlyArray<number | readonly [number, number] | null | undefined> | { low: string; high: string };
+
+/** Look of error bars (whiskers and caps). */
+export interface ErrorBarOptions {
+  /** Cap width in px (0 draws no caps). Default 8 (bars: 40% of the bar, at most 12). */
+  capWidth?: number;
+  /** Stroke width of the whisker and caps in px. Default 1.5. */
+  lineWidth?: number;
+  /** Color. Default: the theme text color on bars, the series color otherwise. */
+  color?: ColorInput;
+  /** Opacity. Default 0.9. */
+  opacity?: number;
+}
+
+/** Error bars shared by bar, line and scatter series. */
+export interface ErrorSeriesOptions {
+  /**
+   * Error / interval on the y value (see {@link ErrorInput}). Drawn as whiskers with caps for visible series,
+   * and shown in tooltips (`12 ± 1.5` or `12 (10 – 15)`), screen reader text and data exports. On bars it
+   * applies to vertical bars (horizontal bars use `errorX`); on stacked series it moves with each segment's top.
+   */
+  errorY?: ErrorInput;
+  /** Error / interval on the x value: scatter series and horizontal bars. */
+  errorX?: ErrorInput;
+  /** Look of the error bars. */
+  errorBar?: ErrorBarOptions;
+}
+
+export interface BarSeriesOptions extends BaseSeriesOptions, ErrorSeriesOptions {
   type: 'bar';
   /** Series sharing a stack id are stacked. */
   stack?: string;
@@ -115,7 +158,14 @@ export type CurveType =
   | 'bumpX'
   | 'bumpY';
 
-export interface LineSeriesOptions extends BaseSeriesOptions {
+/**
+ * Baseline of stacked areas and lines. 'zero' (default) stacks up from zero; 'expand' scales every x to
+ * 0..1 (shares); 'silhouette' centres each stack around zero; 'wiggle' moves the baseline to keep the
+ * layers as flat as possible (streamgraph). Tooltips keep showing the raw values.
+ */
+export type StackOffset = 'zero' | 'expand' | 'wiggle' | 'silhouette';
+
+export interface LineSeriesOptions extends BaseSeriesOptions, ErrorSeriesOptions {
   type: 'line';
   curve?: CurveType;
   lineType?: LineType;
@@ -126,6 +176,13 @@ export interface LineSeriesOptions extends BaseSeriesOptions {
   gradient?: boolean;
   baseline?: number | 'min' | 'max';
   stack?: string;
+  /** Baseline of the stack (see {@link StackOffset}). Series of one stack use the first one set. */
+  stackOffset?: StackOffset;
+  /**
+   * How `errorY` is drawn: 'bars' (default) draws whiskers with caps at each point, 'band' a shaded
+   * interval around the line (a confidence band). Not drawn for `columns` series.
+   */
+  errorStyle?: 'bars' | 'band';
   showMark?: boolean | 'start' | 'end' | ((p: { index: number; value: number | null; datum?: Datum }) => boolean);
   markShape?: SymbolShape;
   markSize?: SymbolSize;
@@ -134,13 +191,37 @@ export interface LineSeriesOptions extends BaseSeriesOptions {
   /** Field with a truthy value for points drawn with the alternate dash (e.g. forecasts). */
   alternateField?: string;
   alternateLineType?: LineType;
-  /** Downsampling for dense series ('auto' = min-max above 2 points per pixel). */
+  /**
+   * Downsampling for dense series ('auto' = min-max above 2 points per pixel). Lines with gaps are
+   * sampled per defined run, so gaps stay gaps. With `columns`, sampling works per pixel column over
+   * the visible x range; on WebGPU, 'auto' runs the min-max on the GPU (compute shader) once the
+   * visible points far outnumber the pixel columns.
+   */
   sampling?: 'none' | 'auto' | 'lttb' | 'minmax' | 'm4';
+  /**
+   * Typed-array fast path: x and y columns instead of `data` rows. No per-point objects are made for
+   * drawing (they are built on first use only, e.g. for the data table or keyboard navigation).
+   * `y` may be a list of columns: one series per column, all sharing `x` (several series options may
+   * also pass the same `x` array; its bucketing is computed once per layout). `x` must be ascending;
+   * non-finite `y` values are gaps. Treat the arrays as immutable: pass new arrays (or use
+   * `Chart.appendData`) when values change.
+   */
+  columns?: LineColumns;
   /** Bands between two fields drawn around the line (confidence intervals, targets). */
   metricRanges?: MetricRangeOptions[];
   /** Field whose distinct values select a dash pattern from `lineTypes` (one per group). */
   lineTypeField?: string;
   lineTypes?: LineType[];
+}
+
+/** Columns of a typed-array `line` series (see `LineSeriesOptions.columns`). */
+export interface LineColumns {
+  /** Ascending x values (numbers or epoch milliseconds). */
+  x: Float64Array | Float32Array | number[];
+  /** One y column, or one per series (all sharing `x`). */
+  y: Float32Array | Float64Array | number[] | (Float32Array | Float64Array | number[])[];
+  /** Series labels when `y` is a list of columns (default: "{label} 1", "{label} 2", ...). */
+  labels?: string[];
 }
 
 export interface MetricRangeOptions {
@@ -163,6 +244,8 @@ export interface AreaSeriesOptions extends BaseSeriesOptions {
   type: 'area';
   curve?: CurveType;
   stack?: string;
+  /** Baseline of the stack (see {@link StackOffset}). Series of one stack use the first one set. */
+  stackOffset?: StackOffset;
   /** Floating band between two metrics (disables stacking). */
   metricStart?: string;
   metricEnd?: string;
@@ -182,7 +265,7 @@ export interface ScatterPoint {
   [key: string]: unknown;
 }
 
-export interface ScatterSeriesOptions extends BaseSeriesOptions {
+export interface ScatterSeriesOptions extends BaseSeriesOptions, ErrorSeriesOptions {
   type: 'scatter';
   /** Field used for the bubble size (or `size` on point objects). */
   sizeField?: string;
@@ -204,6 +287,8 @@ export interface PieDatum {
   value: number;
   label?: string;
   color?: ColorInput;
+  /** This slice's pattern fill (wins over the series' `pattern`). */
+  pattern?: PatternInput;
   [key: string]: unknown;
 }
 
@@ -308,6 +393,15 @@ export interface AxisOptions {
   labelFormat?: 'linear' | 'percentage' | 'duration' | 'time';
   /** Time axes: the label format and the tick interval (one tick per day, week, month, ...). */
   granularity?: TimeGranularity;
+  /**
+   * Time axes: the IANA time zone (e.g. 'America/New_York', 'Asia/Kolkata')
+   * that ticks fall on and that tick labels, tooltips, screen reader text and
+   * data exports show times in. Day ticks land on midnight in that zone and
+   * daylight-saving changes give 23- or 25-hour days. Default: local time for
+   * `time` axes and UTC for `utc` axes. An unknown name logs one warning and
+   * keeps the default.
+   */
+  timeZone?: string;
   categoryGapRatio?: number;
   /** Band axes: outer padding as a fraction of the step. Default half of `categoryGapRatio`. */
   categoryOuterGapRatio?: number;
@@ -317,8 +411,11 @@ export interface AxisOptions {
    * `'band'` truncates to the band step.
    */
   labelLimit?: number | 'band';
-  /** Enables wheel / drag zoom on this axis (continuous axes). */
-  zoom?: boolean | { minSpan?: number; maxSpan?: number; slider?: boolean };
+  /**
+   * Enables wheel / drag zoom on this axis (continuous axes). `wheel` and `pinch` are read from the
+   * first zooming x axis (see `ZoomPluginOptions`): by default a plain wheel zooms only once the chart has focus.
+   */
+  zoom?: boolean | { minSpan?: number; maxSpan?: number; slider?: boolean; wheel?: boolean | 'always' | 'focus'; pinch?: boolean };
   /**
    * Grouped (multi-level) category labels. Each level maps a category to its
    * group; consecutive categories with the same group share one bracketed label.
@@ -331,6 +428,25 @@ export interface AxisOptions {
   annotations?: AxisAnnotation[];
   /** `span` draws every annotation; `summary` collapses them into one badge. */
   annotationFormat?: 'span' | 'summary';
+  /**
+   * Broken axis (continuous linear and time axes): ranges of values the axis skips. Each break takes
+   * `gap` px (default 12) instead of its share of the axis; the rest of the axis is scaled to fit. Ticks
+   * avoid the gaps and the axis draws a zigzag marker at each break. Values inside a break are drawn
+   * squeezed into its gap. Zoom windows stay in data units, so a zoomed window keeps the breaks it
+   * covers; while a broken axis zooms, every frame lays out (no GPU preview) and a drag pan moves by
+   * the window's data span per plot width, so it does not follow the pointer exactly across a break.
+   */
+  breaks?: AxisBreak[];
+}
+
+/** A range skipped by a broken axis (see `AxisOptions.breaks`). */
+export interface AxisBreak {
+  /** Start of the skipped range (number or date). */
+  from: number | Date;
+  /** End of the skipped range. */
+  to: number | Date;
+  /** Pixels the break takes on the axis. Default 12. */
+  gap?: number;
 }
 
 export interface AxisGroupLevel {
@@ -436,6 +552,8 @@ export interface LegendOptions {
   highlight?: boolean;
   /** Overrides displayed labels by series id. */
   labels?: Record<string, string>;
+  /** Full text shown on hover (title attribute) by series id, e.g. when a label in `labels` was shortened. */
+  labelTitles?: Record<string, string>;
   /** Series ids not shown in the legend. */
   hiddenEntries?: string[];
   descriptions?: Record<string, string>;
@@ -470,7 +588,11 @@ export interface TooltipOptions {
   placement?: 'top' | 'bottom' | 'left' | 'right';
   /** When true the engine positions the container but leaves content to the host (e.g. React portal). */
   customContent?: boolean;
-  /** Plain DOM rendering hook. */
+  /**
+   * Plain DOM rendering hook. A returned string is inserted as HTML (`innerHTML`), so it must be
+   * trusted markup: escape any data or user-supplied text in it (labels, values, datum fields),
+   * or return an element built with `textContent` instead. Return null for no tooltip.
+   */
   render?: (ctx: TooltipContext) => string | HTMLElement | null;
   /** Return false to show no tooltip for this context (also applies with `customContent`). */
   filter?: (ctx: TooltipContext) => boolean;
@@ -600,12 +722,47 @@ export interface ChartOptions {
   /** Accessible description; auto-generated when omitted. */
   description?: string;
   colors?: PaletteInput;
-  colorScheme?: ColorScheme;
-  theme?: Partial<ChartTheme>;
+  /**
+   * Pattern fills for every series: 'auto' hands each series (each slice for pies) the next pattern with its
+   * color, so charts read without color (color-blind readers, grayscale print); a list of pattern names cycles
+   * those instead. Same as `theme.patterns`. A series' own `pattern` wins.
+   */
+  patterns?: PatternsMode;
+  /**
+   * 'light' (default), 'dark', or 'auto' to follow the system setting (`prefers-color-scheme`), switching live
+   * when it changes. Server rendering treats 'auto' as light.
+   */
+  colorScheme?: ColorScheme | 'auto';
+  /** Overrides of the built-in theme, or a color scheme name ('auto' follows the system; it wins over `colorScheme`). */
+  theme?: Partial<ChartTheme> | ColorScheme | 'auto';
   backgroundColor?: ColorInput;
   margin?: Partial<Margin>;
   locale?: LocaleInput;
+  /**
+   * Replaces built-in UI text (control labels, loading and empty states, the data table, keyboard help, screen
+   * reader summaries and announcements, toolbar, zoom, marquee and drilldown chrome). Any subset; strings with
+   * parameters are functions. Numbers follow `locale`.
+   */
+  messages?: Partial<import('./i18n/messages').ChartMessages>;
+  /**
+   * Links charts: every chart with the same id shares hover (crosshair and tooltip at the same x value, or
+   * the same item / category on charts without a compatible x axis), zoom windows and brush selections. Keyboard
+   * focus and screen-reader announcements stay in the chart the user is in.
+   */
+  syncId?: string;
+  /** Follow zoom windows of linked charts with a compatible x axis (same kind: time, number or categories). Default true. */
+  syncZoom?: boolean;
+  /** Follow the hover of linked charts. Default true. */
+  syncHover?: boolean;
+  /** Share brush (marquee) selections with linked charts and show theirs. Default true. */
+  syncSelection?: boolean;
   animation?: boolean | AnimationOptions;
+  /**
+   * Wait with the entrance animation until the chart first scrolls into view (default true). A chart created
+   * off screen plays its entrance when it is first seen instead of while nobody can see it. Off-screen charts
+   * also stop drawing frames until they are visible again, whatever this option says.
+   */
+  animateWhenVisible?: boolean;
   /** Controlled hidden series ids. */
   hiddenSeries?: string[];
   /** Initial hidden series ids (uncontrolled). */
@@ -641,6 +798,11 @@ export interface ChartOptions {
    * (the `T` key does the same). The table is always available to screen readers.
    */
   dataTableButton?: boolean;
+  /**
+   * Content Security Policy nonce set on the `<style>` elements the chart and its plugins inject
+   * (only needed where the browser cannot adopt constructed style sheets).
+   */
+  nonce?: string;
   /** Lets the `S` key play the focused series as tones (Web Audio). Off by default. */
   sonification?: boolean;
   /**
@@ -671,3 +833,14 @@ export interface EngineConfig {
 }
 
 export type { RGBA, ColorScheme, SymbolShape };
+
+/** Options for `serializeRows` (CSV and TSV). */
+export interface SerializeOptions {
+  /**
+   * Prefixes text cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return with a single
+   * quote, so spreadsheet applications show them as text instead of running them as formulas (CSV
+   * injection). Numbers, and text that is a plain number such as "-5", are left as they are.
+   * Default true.
+   */
+  escapeFormulas?: boolean;
+}

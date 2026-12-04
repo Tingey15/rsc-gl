@@ -57,7 +57,10 @@ export const HistogramPage = chartPage(
         <>
           A 2D histogram bins pairs of values (here age and income) into a grid and colors each cell by its count, like a heatmap on numeric axes. Use{' '}
           <code>Histogram2DChart</code>, or <code>{'<Histogram metric yMetric>'}</code> in <code>{'<Chart>'}</code>. Log or square-root colors bring out sparse
-          cells. Seen from above, it is exactly the 3D histogram: see <a href={withBase('/features/2d-to-3d')}>2D → 3D</a>.
+          cells. Seen from above, it is exactly the 3D histogram: see <a href={withBase('/features/2d-to-3d')}>2D → 3D</a>. Large inputs can be counted on the
+          GPU: <code>binning: 'auto'</code> (the default) uses a WebGPU compute shader from 250,000 values when the renderer can compute (<code>'gpu'</code> whenever it
+          can, <code>'cpu'</code> never), with exactly the same counts as the CPU. The same binning is available on its own as <code>binPoints2D</code>, which the{' '}
+          <a href={withBase('/showcase')}>showcase density map</a> uses to re-bin millions of points on every pan.
         </>
       ),
     },

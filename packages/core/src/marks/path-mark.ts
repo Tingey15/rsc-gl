@@ -5,6 +5,9 @@ import type { FrameState } from './instance-mark';
 import { morphSource, scatter01, type MorphPathPlan } from './morph-source';
 import { nextId, num, polyline } from '../svg/svg';
 import { nodesToString, paintAttrs, type SvgGradient, type SvgNode } from '../svg/nodes';
+import { canPrepareGpu } from '../engine/vector';
+import { IDENTITY_VIEW } from './shader-lib';
+import { PATTERN_GLSL, PATTERN_WGSL, patternPaint, patternUniforms, type MarkPattern, type SvgPattern } from './pattern';
 
 /** A vertex of a path-like mark (line / area). */
 export interface PathPoint {
@@ -26,6 +29,23 @@ interface Pos {
 }
 
 /**
+ * Typed-array vertices of a path, in CSS px (see {@link LineMark.updateColumns}). A vertex whose x or y is
+ * not finite (NaN) is a break marker: the path stops there and starts again at the next finite vertex.
+ */
+export interface PathColumns {
+  x: Float32Array | Float64Array;
+  y: Float32Array | Float64Array;
+  /** Baselines for areas (default: 0 for every vertex). */
+  y0?: Float32Array | Float64Array;
+  /** Vertices to read (default: `min(x.length, y.length)`). */
+  count?: number;
+  /** Non-zero: use the alternate dash pattern from this vertex to the next (lines). */
+  alternate?: Uint8Array;
+}
+
+const isFiniteNum = (v: number) => v - v === 0;
+
+/**
  * Keyed point-sequence transitions shared by lines and areas. New points
  * appear on the previous path (interpolated by x) so inserting data morphs
  * the shape instead of popping.
@@ -35,7 +55,10 @@ const MAX_MORPH_VERTICES = 5000;
 
 class PathState {
   points: PathPoint[] = [];
-  from: Pos[] = [];
+  /** Typed-array vertices, used instead of `points` (see `LineMark.updateColumns`). */
+  cols: PathColumns | null = null;
+  /** Start state of a transition, one per vertex; null when the path does not move (it is drawn at its targets). */
+  from: Pos[] | null = null;
   start = 0;
   transition: TransitionOptions = { duration: 0, easing: 'linear', stagger: 0 };
   /**
@@ -44,6 +67,40 @@ class PathState {
    * ink deepens from `alpha0`.
    */
   morph: MorphPathPlan | null = null;
+  private colPoints: PathPoint[] | null = null;
+
+  /** Number of vertices. */
+  get count(): number {
+    const c = this.cols;
+    return c ? Math.min(c.count ?? Infinity, c.x.length, c.y.length) : this.points.length;
+  }
+
+  /** The vertices as point objects (typed-array input is converted on first use). */
+  pointList(): PathPoint[] {
+    const c = this.cols;
+    if (!c) return this.points;
+    if (this.colPoints) return this.colPoints;
+    const n = this.count;
+    const out: PathPoint[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = c.x[i];
+      const y = c.y[i];
+      out[i] = { key: String(i), x, y, y0: c.y0 ? c.y0[i] : 0, defined: isFiniteNum(x) && isFiniteNum(y), alternate: !!c.alternate?.[i] };
+    }
+    return (this.colPoints = out);
+  }
+
+  /** True when vertex `i` is drawn (not a gap). */
+  defined(i: number): boolean {
+    const c = this.cols;
+    return c ? isFiniteNum(c.x[i]) && isFiniteNum(c.y[i]) : this.points[i].defined !== false;
+  }
+
+  /** True when vertex `i` starts a segment in the alternate dash pattern. */
+  alternate(i: number): boolean {
+    const c = this.cols;
+    return c ? !!c.alternate?.[i] : !!this.points[i].alternate;
+  }
 
   /** Progress of vertex `i` (0..1, eased). */
   vertexProgress(now: number, i: number): number {
@@ -80,20 +137,30 @@ class PathState {
   }
 
   current(now: number): Pos[] {
+    const from = this.from;
+    const c = this.cols;
+    if (c || !from) {
+      // Nothing moves: the targets themselves.
+      const n = this.count;
+      const out: Pos[] = new Array(n);
+      if (c) for (let i = 0; i < n; i++) out[i] = { x: c.x[i], y: c.y[i], y0: c.y0 ? c.y0[i] : 0 };
+      else for (let i = 0; i < n; i++) out[i] = { x: this.points[i].x, y: this.points[i].y, y0: this.points[i].y0 ?? 0 };
+      return out;
+    }
     const m = this.morph && this.isAnimating(now) ? this.morph : null;
     const shared = m ? 0 : this.progress(now);
     const via = m?.via;
     return this.points.map((p, i) => {
       const t = m ? this.vertexProgress(now, i) : shared;
-      const f = this.from[i];
+      const f = from[i];
       const y0 = p.y0 ?? 0;
       const v = via?.[i];
       if (!v) return { x: f.x + (p.x - f.x) * t, y: f.y + (p.y - f.y) * t, y0: f.y0 + (y0 - f.y0) * t };
       // Quadratic curve from the loader through `via` to the data.
       const a = 1 - t;
       const b = 2 * a * t;
-      const c = t * t;
-      return { x: a * a * f.x + b * v.x + c * p.x, y: a * a * f.y + b * v.y + c * p.y, y0: a * a * f.y0 + b * v.y0 + c * y0 };
+      const cc = t * t;
+      return { x: a * a * f.x + b * v.x + cc * p.x, y: a * a * f.y + b * v.y + cc * p.y, y0: a * a * f.y0 + b * v.y0 + cc * y0 };
     });
   }
 
@@ -102,11 +169,50 @@ class PathState {
   }
 
   update(points: PathPoint[], transition: TransitionOptions, now: number, enter?: (p: PathPoint) => Pos, morphSeries?: number): void {
-    const prevPoints = this.points;
+    // Loading → chart morph: the path starts where the loader drew its series (a ghost curve, a
+    // spinner arc, a comet's trail, a wave) and travels into the data. Marks were hidden while
+    // loading, so previous geometry is not on screen.
+    const ring = transition.duration > 0 && morphSeries !== undefined ? morphSource() : null;
+    const prevCount = this.count;
+    this.morph = null;
+    if (ring) {
+      const plan = ring.path(
+        morphSeries!,
+        points.map((p) => ({ x: p.x, y: p.y, y0: p.y0 ?? p.y })),
+      );
+      this.from = plan.from;
+      // Long paths keep the loader's start but travel straight, interpolated on the GPU: per-vertex
+      // timing and curves are computed on the CPU every frame, which is too slow for them.
+      this.morph = points.length <= MAX_MORPH_VERTICES ? plan : null;
+    } else if (transition.duration <= 0 || (prevCount === 0 && !enter)) {
+      // Fast path: nothing to animate (no transition, or nothing to come from). The path is drawn at its
+      // targets, so no keyed lookup, sorted copy or start states are built.
+      this.from = null;
+    } else this.from = this.startStates(points, now, enter);
+    this.points = points;
+    this.cols = null;
+    this.colPoints = null;
+    this.transition = transition;
+    this.start = now;
+  }
+
+  /** Typed-array vertices; they are drawn where they are (no keyed transition). */
+  updateColumns(cols: PathColumns, transition: TransitionOptions, now: number): void {
+    this.cols = cols;
+    this.colPoints = null;
+    this.points = [];
+    this.from = null;
+    this.morph = null;
+    this.transition = transition;
+    this.start = now;
+  }
+
+  /** Start states of a keyed transition: a vertex's on-screen position, else the previous path at its x, else `enter`. */
+  private startStates(points: PathPoint[], now: number, enter?: (p: PathPoint) => Pos): Pos[] {
     const prev = this.current(now);
     const byKey = new Map<string, Pos>();
-    prevPoints.forEach((p, i) => byKey.set(p.key, prev[i]));
-    const sorted = prev.map((p, i) => ({ ...p, ok: prevPoints[i].defined !== false })).filter((p) => p.ok).sort((a, b) => a.x - b.x);
+    if (!this.cols) this.points.forEach((p, i) => byKey.set(p.key, prev[i]));
+    const sorted = prev.filter((_, i) => this.defined(i)).sort((a, b) => a.x - b.x);
     const along = (x: number): Pos | null => {
       if (sorted.length === 0) return null;
       if (x <= sorted[0].x) return { ...sorted[0], x };
@@ -123,26 +229,8 @@ class PathState {
       const t = b.x === a.x ? 0 : (x - a.x) / (b.x - a.x);
       return { x, y: a.y + (b.y - a.y) * t, y0: a.y0 + (b.y0 - a.y0) * t };
     };
-    // Loading → chart morph: the path starts where the loader drew its series (a ghost curve, a
-    // spinner arc, a comet's trail, a wave) and travels into the data. Marks were hidden while
-    // loading, so previous geometry is not on screen.
-    const ring = transition.duration > 0 && morphSeries !== undefined ? morphSource() : null;
-    this.morph = null;
-    if (ring) {
-      const plan = ring.path(
-        morphSeries!,
-        points.map((p) => ({ x: p.x, y: p.y, y0: p.y0 ?? p.y })),
-      );
-      this.from = plan.from;
-      // Long paths keep the loader's start but travel straight, interpolated on the GPU: per-vertex
-      // timing and curves are computed on the CPU every frame, which is too slow for them.
-      this.morph = points.length <= MAX_MORPH_VERTICES ? plan : null;
-    } else this.from = points.map((p) => byKey.get(p.key) ?? along(p.x) ?? enter?.(p) ?? { x: p.x, y: p.y, y0: p.y0 ?? 0 });
-    this.points = points;
-    this.transition = transition;
-    this.start = now;
+    return points.map((p) => byKey.get(p.key) ?? along(p.x) ?? enter?.(p) ?? { x: p.x, y: p.y, y0: p.y0 ?? 0 });
   }
-
 }
 
 export interface LineStyle {
@@ -184,13 +272,15 @@ out vec4 v_clipB;
 out vec2 v_px;
 flat out float v_alt;
 vec2 toClip(vec2 px) { return vec2(px.x / u.resolution.x * 2.0 - 1.0, 1.0 - px.y / u.resolution.y * 2.0); }
+vec2 viewPx(vec2 px) { return px * u.view.xy + u.view.zw; }
 float flagBit(float f, float b) { return mod(floor(f / b), 2.0); }
 void main() {
   float t = u.anim.x;
-  vec2 P0 = mix(a_p0.zw, a_p0.xy, t);
-  vec2 A = mix(a_p1.zw, a_p1.xy, t);
-  vec2 B = mix(a_p2.zw, a_p2.xy, t);
-  vec2 P3 = mix(a_p3.zw, a_p3.xy, t);
+  // Points go through the view transform first; the stroke is then built in screen pixels.
+  vec2 P0 = viewPx(mix(a_p0.zw, a_p0.xy, t));
+  vec2 A = viewPx(mix(a_p1.zw, a_p1.xy, t));
+  vec2 B = viewPx(mix(a_p2.zw, a_p2.xy, t));
+  vec2 P3 = viewPx(mix(a_p3.zw, a_p3.xy, t));
   float valid = flagBit(a_m1.y, 1.0) * flagBit(a_m2.y, 1.0);
   vec2 d = B - A;
   float len = length(d);
@@ -266,6 +356,7 @@ struct VsOut {
   @location(6) @interpolate(flat) alt: f32,
 };
 fn toClip(px: vec2f) -> vec2f { return vec2f(px.x / u.resolution.x * 2.0 - 1.0, 1.0 - px.y / u.resolution.y * 2.0); }
+fn viewPx(px: vec2f) -> vec2f { return px * u.view.xy + u.view.zw; }
 fn flagBit(f: f32, b: f32) -> f32 { return floor(f / b) % 2.0; }
 @vertex
 fn vs_main(
@@ -277,10 +368,10 @@ fn vs_main(
 ) -> VsOut {
   var o: VsOut;
   let t = u.anim.x;
-  let P0 = mix(p0.zw, p0.xy, t);
-  let A = mix(p1.zw, p1.xy, t);
-  let B = mix(p2.zw, p2.xy, t);
-  let P3 = mix(p3.zw, p3.xy, t);
+  let P0 = viewPx(mix(p0.zw, p0.xy, t));
+  let A = viewPx(mix(p1.zw, p1.xy, t));
+  let B = viewPx(mix(p2.zw, p2.xy, t));
+  let P3 = viewPx(mix(p3.zw, p3.xy, t));
   let valid = flagBit(m1.y, 1.0) * flagBit(m2.y, 1.0);
   let d = B - A;
   let len = length(d);
@@ -345,6 +436,8 @@ const LINE_LAYOUT = {
     { name: 'altDash', type: 'vec4' as const },
     // x0, x1, y0, y1
     { name: 'clip', type: 'vec4' as const },
+    // zoom / pan view transform (see COMMON_UNIFORMS)
+    { name: 'view', type: 'vec4' as const },
   ],
 };
 
@@ -374,10 +467,24 @@ abstract class PathMarkBase {
   update(points: PathPoint[], transition: TransitionOptions, now: number, enter?: (p: PathPoint) => { x: number; y: number; y0: number }): void {
     this.state.update(points, transition, now, enter, this.morphSeries);
     this.dirty = true;
+    // Request the (shared, cached) pipeline now: programs then compile while layout finishes.
+    if (!this.pipeline && points.length > 1 && canPrepareGpu(this.device)) this.ensure();
   }
 
+  /**
+   * Fast input: vertices as typed arrays in CSS px, NaN marking breaks (see {@link PathColumns}). No point
+   * objects are made; the path is drawn where it is, without a keyed transition (`transition` still sets
+   * how long `isAnimating` reports). The arrays are read at draw time, so do not change them afterwards.
+   */
+  updateColumns(cols: PathColumns, transition: TransitionOptions = { duration: 0, easing: 'linear', stagger: 0 }, now = 0): void {
+    this.state.updateColumns(cols, transition, now);
+    this.dirty = true;
+    if (!this.pipeline && this.state.count > 1 && canPrepareGpu(this.device)) this.ensure();
+  }
+
+  /** The vertices (typed-array input is converted to point objects on first access). */
   get points(): PathPoint[] {
-    return this.state.points;
+    return this.state.pointList();
   }
 
   /** On-screen positions (accounts for running transitions). */
@@ -426,6 +533,18 @@ abstract class PathMarkBase {
   }
 }
 
+/**
+ * A polyline drawn as one instanced quad per segment. Each segment reads its neighbours
+ * and is cut where it meets them (split planes), so every join is blended exactly once.
+ *
+ * Known limit, translucent lines: a segment knows only its two neighbours, so segments that are not adjacent and cross or overlap (a
+ * line that doubles back on itself, dense noisy data drawn thinner than its jitter) are
+ * blended once per segment. Where they overlap, a line with an opacity below 1 (or a
+ * translucent color) looks darker than elsewhere, whereas an SVG or Canvas stroke covers
+ * each pixel once. Opaque lines are unaffected. Workarounds: keep line colors opaque and
+ * fade with a lighter color instead, or reduce the data first (sampling) so segments
+ * rarely overlap.
+ */
 export class LineMark extends PathMarkBase {
   style: LineStyle = { color: [0, 0, 0, 1], width: 2, dash: [], alternateDash: [2, 3], opacity: 1 };
 
@@ -435,10 +554,11 @@ export class LineMark extends PathMarkBase {
    * clip rectangle and the post-loading ink fade, as the shader does.
    */
   svgNodes(now: number, fade = 1, live = false): SvgNode[] {
-    const pts = this.state.points;
-    if (pts.length < 2) return [];
-    const cur = this.state.current(now);
-    const alpha = this.style.opacity * fade * (live ? this.state.morphAlpha(now) : 1);
+    const st = this.state;
+    const n = st.count;
+    if (n < 2) return [];
+    const cur = st.current(now);
+    const alpha = this.style.opacity * fade * (live ? st.morphAlpha(now) : 1);
     const out: SvgNode[] = [];
     let run: { x: number; y: number }[] = [];
     let alt = false;
@@ -458,15 +578,19 @@ export class LineMark extends PathMarkBase {
       }
       run = [];
     };
-    pts.forEach((p, i) => {
-      if (p.defined === false) return flush();
-      if (run.length && !!p.alternate !== alt) {
+    for (let i = 0; i < n; i++) {
+      if (!st.defined(i)) {
+        flush();
+        continue;
+      }
+      const a = st.alternate(i);
+      if (run.length && a !== alt) {
         run.push({ x: cur[i].x, y: cur[i].y });
         flush();
       }
-      alt = !!p.alternate;
+      alt = a;
       run.push({ x: cur[i].x, y: cur[i].y });
-    });
+    }
     flush();
     return out;
   }
@@ -515,36 +639,66 @@ export class LineMark extends PathMarkBase {
   }
 
   private upload(at?: { x: number; y: number }[]): void {
-    const pts = this.state.points;
-    // While snaking, every vertex has its own progress: upload the positions themselves (from = to).
-    const from = at ?? this.state.from;
+    const st = this.state;
+    const n = st.count;
     // [pad, p0..pn-1, pad, pad]: instance i reads (prev, A, B, next) = rows i..i+3.
-    const rows = pts.length + 3;
+    const rows = n + 3;
     if (this.cpu.length < rows * POINT_FLOATS) this.cpu = new Float32Array(Math.ceil(rows * 1.25) * POINT_FLOATS);
     const f = this.cpu;
-    f.fill(0, 0, rows * POINT_FLOATS);
+    f.fill(0, 0, POINT_FLOATS);
+    f.fill(0, (n + 1) * POINT_FLOATS, rows * POINT_FLOATS);
     let dist = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const o = (i + 1) * POINT_FLOATS;
-      const defined = p.defined !== false && Number.isFinite(p.x) && Number.isFinite(p.y);
-      const tx = at ? at[i].x : p.x;
-      const ty = at ? at[i].y : p.y;
-      if (i > 0 && defined && pts[i - 1].defined !== false) dist += Math.hypot(tx - (at ? at[i - 1].x : pts[i - 1].x), ty - (at ? at[i - 1].y : pts[i - 1].y));
-      f[o] = tx;
-      f[o + 1] = ty;
-      f[o + 2] = from[i].x;
-      f[o + 3] = from[i].y;
-      f[o + 4] = dist;
-      f[o + 5] = (defined ? 1 : 0) + (p.alternate ? 2 : 0);
+    const c = st.cols;
+    if (c && !at) {
+      // Typed vertices: straight from the arrays (from = to; NaN breaks the line).
+      const xs = c.x;
+      const ys = c.y;
+      const alt = c.alternate;
+      let px = 0;
+      let py = 0;
+      let prevOk = false;
+      for (let i = 0; i < n; i++) {
+        const o = (i + 1) * POINT_FLOATS;
+        const x = xs[i];
+        const y = ys[i];
+        const ok = x - x === 0 && y - y === 0;
+        if (ok && prevOk) dist += Math.hypot(x - px, y - py);
+        f[o] = x;
+        f[o + 1] = y;
+        f[o + 2] = x;
+        f[o + 3] = y;
+        f[o + 4] = dist;
+        f[o + 5] = (ok ? 1 : 0) + (alt && alt[i] ? 2 : 0);
+        px = x;
+        py = y;
+        prevOk = ok;
+      }
+    } else {
+      const pts = st.points;
+      // While snaking, every vertex has its own progress: upload the positions themselves (from = to).
+      const from = at ?? st.from;
+      for (let i = 0; i < n; i++) {
+        const p = pts[i];
+        const o = (i + 1) * POINT_FLOATS;
+        const defined = p.defined !== false && Number.isFinite(p.x) && Number.isFinite(p.y);
+        const tx = at ? at[i].x : p.x;
+        const ty = at ? at[i].y : p.y;
+        if (i > 0 && defined && pts[i - 1].defined !== false) dist += Math.hypot(tx - (at ? at[i - 1].x : pts[i - 1].x), ty - (at ? at[i - 1].y : pts[i - 1].y));
+        f[o] = tx;
+        f[o + 1] = ty;
+        f[o + 2] = from ? from[i].x : tx;
+        f[o + 3] = from ? from[i].y : ty;
+        f[o + 4] = dist;
+        f[o + 5] = (defined ? 1 : 0) + (p.alternate ? 2 : 0);
+      }
     }
-    this.segmentCount = Math.max(0, pts.length - 1);
+    this.segmentCount = Math.max(0, n - 1);
     this.buffer!.write(f.subarray(0, rows * POINT_FLOATS));
     this.dirty = false;
   }
 
   draw(pass: RenderPass, frame: FrameState, fade = 1): void {
-    if (this.state.points.length < 2) return;
+    if (this.state.count < 2) return;
     this.ensure();
     const snaking = this.state.snaking(frame.now);
     if (snaking) {
@@ -561,7 +715,9 @@ export class LineMark extends PathMarkBase {
     u.set('line', [this.style.width, 0, 0, 0]);
     u.set('dash', toVec4(this.style.dash));
     u.set('altDash', toVec4(this.style.alternateDash));
+    // The clip rectangle is in screen pixels (the plot): it does not move with the view.
     u.set('clip', [this.clip.x0, this.clip.x1, this.clip.y0, this.clip.y1]);
+    u.set('view', frame.view ?? IDENTITY_VIEW);
     pass.draw({
       pipeline: this.pipeline!,
       uniforms: u,
@@ -578,7 +734,7 @@ ${UNIFORMS_TOKEN}
 layout(location = 0) in vec4 a_pos;
 out vec2 v_px;
 void main() {
-  vec2 p = mix(a_pos.zw, a_pos.xy, u.anim.x);
+  vec2 p = mix(a_pos.zw, a_pos.xy, u.anim.x) * u.view.xy + u.view.zw;
   v_px = p;
   gl_Position = vec4(p.x / u.resolution.x * 2.0 - 1.0, 1.0 - p.y / u.resolution.y * 2.0, 0.0, 1.0);
 }
@@ -588,22 +744,25 @@ const AREA_GLSL_FS = /* glsl */ `
 ${UNIFORMS_TOKEN}
 in vec2 v_px;
 out vec4 outColor;
+${PATTERN_GLSL}
 void main() {
   if (v_px.x < u.clip.x || v_px.x > u.clip.y || v_px.y < u.clip.z || v_px.y > u.clip.w) discard;
   float g = clamp((v_px.y - u.gradient.x) / max(u.gradient.y - u.gradient.x, 1.0), 0.0, 1.0);
   vec4 c = mix(u.color, u.color2, g);
   float a = c.a * u.opacity;
-  outColor = vec4(c.rgb * a, a);
+  // The pattern sits in screen pixels: it keeps its size while zooming.
+  outColor = patternOver(vec4(c.rgb * a, a), v_px, u.pattern, u.patternColor, u.opacity);
 }
 `;
 
 const AREA_WGSL = /* wgsl */ `
 ${UNIFORMS_TOKEN}
 struct VsOut { @builtin(position) position: vec4f, @location(0) px: vec2f };
+${PATTERN_WGSL}
 @vertex
 fn vs_main(@location(0) pos: vec4f) -> VsOut {
   var o: VsOut;
-  let p = mix(pos.zw, pos.xy, u.anim.x);
+  let p = mix(pos.zw, pos.xy, u.anim.x) * u.view.xy + u.view.zw;
   o.px = p;
   o.position = vec4f(p.x / u.resolution.x * 2.0 - 1.0, 1.0 - p.y / u.resolution.y * 2.0, 0.0, 1.0);
   return o;
@@ -614,7 +773,7 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
   let g = clamp((vin.px.y - u.gradient.x) / max(u.gradient.y - u.gradient.x, 1.0), 0.0, 1.0);
   let c = mix(u.color, u.color2, g);
   let a = c.a * u.opacity;
-  return vec4f(c.rgb * a, a);
+  return patternOver(vec4f(c.rgb * a, a), vin.px, u.pattern, u.patternColor, u.opacity);
 }
 `;
 
@@ -629,6 +788,11 @@ const AREA_LAYOUT = {
     // x: gradient start y (px), y: gradient end y (px)
     { name: 'gradient', type: 'vec4' as const },
     { name: 'clip', type: 'vec4' as const },
+    // zoom / pan view transform (see COMMON_UNIFORMS)
+    { name: 'view', type: 'vec4' as const },
+    // (kind, tile px, rotation rad, weight px) and its color: see marks/pattern.ts
+    { name: 'pattern', type: 'vec4' as const },
+    { name: 'patternColor', type: 'vec4' as const },
   ],
 };
 
@@ -638,6 +802,8 @@ export interface AreaStyle {
   color2?: [number, number, number, number];
   gradientY?: [number, number];
   opacity: number;
+  /** Pattern drawn over the fill (see `marks/pattern.ts`). A patterned area is filled with `color` alone (no gradient). */
+  pattern?: MarkPattern | null;
 }
 
 export class AreaMark extends PathMarkBase {
@@ -647,13 +813,19 @@ export class AreaMark extends PathMarkBase {
 
   /** On-screen state as vector nodes: one closed path per run of defined points (see `LineMark.svgNodes`). */
   svgNodes(now: number, fade = 1, live = false): SvgNode[] {
-    const pts = this.state.points;
-    if (pts.length < 2) return [];
-    const cur = this.state.current(now);
-    const alpha = this.style.opacity * fade * (live ? this.state.morphAlpha(now) : 1);
+    const st = this.state;
+    const n = st.count;
+    if (n < 2) return [];
+    const cur = st.current(now);
+    const alpha = this.style.opacity * fade * (live ? st.morphAlpha(now) : 1);
     let fill = paintAttrs('fill', this.style.color, alpha);
     let gradient: SvgGradient | undefined;
-    if (this.style.color2) {
+    let pattern: SvgPattern | undefined;
+    if (this.style.pattern) {
+      const paint = patternPaint(this.style.pattern, this.style.color, alpha);
+      fill = paint.attrs;
+      pattern = paint.pattern;
+    } else if (this.style.color2) {
       // Live renderers keep one gradient per area; each export gets a fresh id so documents that combine exports never clash.
       const id = live ? (this.gradientId ||= nextId('rgl-g')) : nextId('rgl-g');
       const [y0, y1] = this.style.gradientY ?? [0, 1];
@@ -668,11 +840,16 @@ export class AreaMark extends PathMarkBase {
         const top = run.map((i) => ({ x: cur[i].x, y: cur[i].y }));
         const bottom = run.map((i) => ({ x: cur[i].x, y: cur[i].y0 })).reverse();
         // The gradient is defined once, with the first run.
-        out.push({ key: `${this.markId}:${out.length}`, tag: 'path', attrs: { d: `${polyline([...top, ...bottom])}Z`, ...fill }, gradient: out.length ? undefined : gradient, clip: live ? this.clip : undefined });
+        const node: SvgNode = { key: `${this.markId}:${out.length}`, tag: 'path', attrs: { d: `${polyline([...top, ...bottom])}Z`, ...fill }, gradient: out.length ? undefined : gradient, clip: live ? this.clip : undefined };
+        if (pattern) node.pattern = pattern;
+        out.push(node);
       }
       run = [];
     };
-    pts.forEach((p, i) => (p.defined === false ? flush() : run.push(i)));
+    for (let i = 0; i < n; i++) {
+      if (st.defined(i)) run.push(i);
+      else flush();
+    }
     flush();
     return out;
   }
@@ -693,28 +870,45 @@ export class AreaMark extends PathMarkBase {
   }
 
   private upload(at?: { x: number; y: number; y0: number }[]): void {
-    const pts = this.state.points;
+    const st = this.state;
+    const count = st.count;
+    const pts = st.points;
+    const c = at ? null : st.cols;
     // While snaking, upload per-vertex positions (from = to).
-    const from = at ?? this.state.from;
-    const n = pts.length * 2;
+    const from = at ?? st.from;
+    const n = count * 2;
     if (this.cpu.length < n * 4) this.cpu = new Float32Array(Math.ceil(n * 1.25) * 4);
     const f = this.cpu;
     this.runs = [];
     let runStart = -1;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const ok = p.defined !== false && Number.isFinite(p.y) && Number.isFinite(p.y0 ?? 0);
+    for (let i = 0; i < count; i++) {
+      let x: number;
+      let y: number;
+      let y0: number;
+      let ok: boolean;
+      if (c) {
+        x = c.x[i];
+        y = c.y[i];
+        y0 = c.y0 ? c.y0[i] : 0;
+        ok = isFiniteNum(x) && isFiniteNum(y) && isFiniteNum(y0);
+      } else {
+        const p = pts[i];
+        x = at ? at[i].x : p.x;
+        y = at ? at[i].y : p.y;
+        y0 = at ? at[i].y0 : (p.y0 ?? 0);
+        ok = p.defined !== false && Number.isFinite(p.y) && Number.isFinite(p.y0 ?? 0);
+      }
       const o = i * 8;
-      f[o] = at ? at[i].x : p.x;
-      f[o + 1] = at ? at[i].y : p.y;
-      f[o + 2] = from[i].x;
-      f[o + 3] = from[i].y;
-      f[o + 4] = at ? at[i].x : p.x;
-      f[o + 5] = at ? at[i].y0 : (p.y0 ?? 0);
-      f[o + 6] = from[i].x;
-      f[o + 7] = from[i].y0;
+      f[o] = x;
+      f[o + 1] = y;
+      f[o + 2] = from ? from[i].x : x;
+      f[o + 3] = from ? from[i].y : y;
+      f[o + 4] = x;
+      f[o + 5] = y0;
+      f[o + 6] = from ? from[i].x : x;
+      f[o + 7] = from ? from[i].y0 : y0;
       if (ok && runStart < 0) runStart = i;
-      if ((!ok || i === pts.length - 1) && runStart >= 0) {
+      if ((!ok || i === count - 1) && runStart >= 0) {
         const end = ok ? i : i - 1;
         if (end > runStart) this.runs.push([runStart * 2, (end - runStart + 1) * 2]);
         runStart = -1;
@@ -725,7 +919,7 @@ export class AreaMark extends PathMarkBase {
   }
 
   draw(pass: RenderPass, frame: FrameState, fade = 1): void {
-    if (this.state.points.length < 2) return;
+    if (this.state.count < 2) return;
     this.ensure();
     const snaking = this.state.snaking(frame.now);
     if (snaking) {
@@ -739,9 +933,16 @@ export class AreaMark extends PathMarkBase {
     // After loading, the ink deepens from the skeleton tint while the path glides into place.
     u.set('opacity', this.style.opacity * fade * this.state.morphAlpha(frame.now));
     u.set('color', this.style.color);
-    u.set('color2', this.style.color2 ?? this.style.color);
-    u.set('gradient', [this.style.gradientY?.[0] ?? 0, this.style.gradientY?.[1] ?? 1, 0, 0]);
+    // A patterned area is filled with its color alone, as the vector export draws it.
+    u.set('color2', (!this.style.pattern && this.style.color2) || this.style.color);
+    const pu = patternUniforms(this.style.pattern);
+    u.set('pattern', pu.pattern);
+    u.set('patternColor', pu.color);
+    const view = frame.view ?? IDENTITY_VIEW;
+    // The gradient runs between data positions, so it moves with the view.
+    u.set('gradient', [(this.style.gradientY?.[0] ?? 0) * view[1] + view[3], (this.style.gradientY?.[1] ?? 1) * view[1] + view[3], 0, 0]);
     u.set('clip', [this.clip.x0, this.clip.x1, this.clip.y0, this.clip.y1]);
+    u.set('view', view);
     for (const [first, count] of this.runs) {
       pass.draw({ pipeline: this.pipeline!, uniforms: u, vertexBuffers: { vertex: this.buffer! }, vertexCount: count, firstVertex: first });
     }

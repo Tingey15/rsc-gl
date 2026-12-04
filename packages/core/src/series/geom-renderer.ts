@@ -8,6 +8,8 @@ import { MeshMark, hitTriangles, type MeshItem } from '../marks/mesh-mark';
 import { LineMark, type LineStyle, type PathPoint } from '../marks/path-mark';
 import { PointMark, type PointAttrs } from '../marks/point-mark';
 import { RectMark, type RectAttrs, type RectStyle } from '../marks/rect-mark';
+import { patternFill, patternsMode, type MarkPattern, type PatternInput } from '../marks/pattern';
+import type { RGBA } from '../theme/colors';
 import type { TooltipItem } from '../types';
 import type { HitResult, LayoutContext, ResolvedSeries, SeriesRenderer } from './types';
 import { indexBy } from './lookup';
@@ -79,10 +81,46 @@ export abstract class GeomRenderer implements SeriesRenderer {
 
   constructor(protected device: GpuDevice) {}
 
+  /**
+   * How `patterns: 'auto'` reaches this renderer's rects and arcs: one pattern per series, one per item (series
+   * whose items carry their own colors, such as slices or categories), or none (cells colored by value,
+   * chrome). A series' own `pattern` option applies either way.
+   */
+  protected autoPatterns: 'series' | 'item' | null = null;
+
   protected abstract build(series: ResolvedSeries[], ctx: LayoutContext): GeomOutput;
 
+  /** Gives the rects and arcs of patterned series their pattern (and fill, when the pattern sets a background). */
+  private applyPatterns(out: GeomOutput, series: ResolvedSeries[], ctx: LayoutContext): void {
+    if (!out.rects?.length && !out.arcs?.length) return;
+    const mode = patternsMode(ctx.theme);
+    const auto = !!this.autoPatterns && !!mode && mode !== 'none';
+    const patterned = series.filter((s) => auto || s.options.pattern !== undefined);
+    if (!patterned.length) return;
+    const bySeries = new Map(patterned.map((s) => [s.index, { s, points: null as Map<number, ResolvedSeries['points'][number]> | null }]));
+    const apply = <T extends { color: RGBA; pattern?: MarkPattern | null }>(items: MarkItem<T>[] | undefined) => {
+      for (const it of items ?? []) {
+        if (it.seriesIndex < 0 || it.value.pattern !== undefined) continue;
+        const e = bySeries.get(it.seriesIndex);
+        if (!e) continue;
+        e.points ??= new Map(e.s.points.map((q) => [q.index, q]));
+        const p = it.dataIndex >= 0 ? e.points.get(it.dataIndex) : undefined;
+        const own = (p?.datum?.pattern as PatternInput | undefined) ?? null;
+        const r = patternFill(e.s, ctx.theme, it.value.color, { index: it.dataIndex, datum: p?.datum, value: p?.y, own, cycle: this.autoPatterns === 'item' && it.dataIndex >= 0 ? it.dataIndex : undefined });
+        if (!r.pattern && r.fill === it.value.color) continue;
+        it.value = { ...it.value, color: r.fill, pattern: r.pattern };
+        if (it.enter) it.enter = { ...it.enter, pattern: r.pattern };
+        if (it.exit) it.exit = { ...it.exit, pattern: r.pattern };
+      }
+    };
+    apply(out.rects);
+    apply(out.arcs);
+  }
+
   layout(all: ResolvedSeries[], ctx: LayoutContext): void {
-    const out = this.build(all.filter((s) => !s.hidden), ctx);
+    const shown = all.filter((s) => !s.hidden);
+    const out = this.build(shown, ctx);
+    this.applyPatterns(out, shown, ctx);
     const t = ctx.transition;
     if (out.rects || this.rects) {
       this.rects ??= new RectMark(this.device);

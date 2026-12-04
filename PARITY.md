@@ -5,13 +5,15 @@ parity with the legacy library it replaces (main package 1.53.1, plus the
 next-generation package 0.11.1). It comes from a prop-by-prop audit that traced
 every prop from the React component into the engine.
 
-Status: every row below is implemented and covered by tests, except the items
-marked **deferred** (each with its reason). The migration guide in the docs has a
-live demo written only with the legacy component API.
+Status: every row below is implemented and covered by a test, except the items
+marked **deferred** (each with its reason). The tests are
+in `packages/react/src/__tests__/compile.test.tsx` and `pub-parity.test.tsx`, with
+engine behaviour in `packages/core/src/__tests__/pub-parity.test.ts`. The migration
+guide in the docs has a live demo written only with the legacy component API.
 
 ## Principles
 
-- **Same input, same chart.** A legacy chart, once codemodded, should draw the
+- **Same input, same chart.** A legacy chart, once its imports point at RSC-GL, should draw the
   same marks with the same defaults. Where RSC-GL's old defaults differ, the
   composable API now uses the legacy default. The props-driven API
   (`BarChart`, `LineChart` and the others) keeps its own defaults.
@@ -38,9 +40,9 @@ live demo written only with the legacy component API.
 | Item                                                                                                                 | Plan                                                                             |
 | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `onClick` only fires when `isToggleable`                                                                             | Clicks fire whenever `onClick` is set. Toggling stays opt-in.                    |
-| `onMouseOver` / `onMouseOut`                                                                                         | New `onLegendHover(id \| null)` engine callback.                                 |
+| `onMouseOver` / `onMouseOut`                                                                                         | New `onLegendHover(id \| null)` engine callback. It fires with or without `highlight`. |
 | `defaultHiddenSeries`                                                                                                | Mapped to the engine option.                                                     |
-| `legendLabels[].maxLength`, `labelLimit`, `titleLimit`                                                               | Truncated with an ellipsis; the full text stays in the title attribute.          |
+| `legendLabels[].maxLength`, `labelLimit`, `titleLimit`                                                               | Truncated with an ellipsis; the full text stays in the title attribute. |
 | `descriptions[].title`                                                                                               | Included in the description text.                                                |
 | `role="listitem"` on buttons (accessibility bug)                                                                     | A clickable legend is a `group` of real buttons; a static legend stays a `list`. |
 | `keys`, legend facets (`color`, `lineType`, `opacity`, `symbolShape`), `_labelWrap`, `_preferredColumns`, `_maxRows` | **Deferred.** Rare; facet-driven legends need legend-specific scales.            |
@@ -54,7 +56,7 @@ live demo written only with the legacy component API.
 | Legacy palettes (`categorical6/12/16`, `s2Categorical*`, `divergent*`, `sequential*`) and colour tokens | Exact legacy values; no silent fallback to the default palette.                                                |
 | `backgroundColor` tokens                                                                                | Resolved like any other colour.                                                                                |
 | `locale` as a legacy `{ number, time }` object, or a Vega locale object, crashes the formatter          | Accepted; never throws.                                                                                        |
-| `onVegaViewReady`                                                                                       | Replaced by `onReady(chart)`. The codemod rewrites it and leaves a note.                                       |
+| `onVegaViewReady`                                                                                       | Replaced by `onReady(chart)`. The migration guide lists the rename.                                            |
 | `animations={false}` leaves the hover fade on                                                           | It turns off every animation, including the fade.                                                              |
 | Title `position` default `start` (legacy `middle`), `fontWeight`                                        | Legacy default, plus `fontWeight`.                                                                             |
 | `EmptyState` export                                                                                     | Exported as a standalone component.                                                                            |
@@ -132,13 +134,12 @@ live demo written only with the legacy component API.
 of the band), and `labelPosition="axis"` (the label outside the plot) are all
 supported. `icon` is **deferred** (icon assets are renderer-specific).
 
-## 8. Codemod
+## 8. Migration
 
-- Rename `ChartInspect` to `ChartTooltip`.
-- Rewrite `onVegaViewReady` to `onReady` with a note.
-- Strip renderer props only from chart tags, not from every JSX element.
-- Fix the `UNSAFE_highlightBy` hint.
-- Map the `Annotation`, `EmptyState` and `TrendlineAnnotation` imports.
+There is no codemod: the components keep their legacy names, so migrating is an
+import-path change plus the prop checklist in the docs migration guide
+(renderer props removed, `onVegaViewReady` renamed to `onReady`, `ChartInspect`
+renamed to `ChartTooltip`).
 
 ## Out of scope
 

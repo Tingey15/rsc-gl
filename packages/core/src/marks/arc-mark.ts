@@ -1,6 +1,7 @@
 import type { GpuUniforms, PipelineDescriptor } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
+import { PATTERN_GLSL, PATTERN_WGSL, patternPaint, writePattern, type MarkPattern } from './pattern';
 import { arc as d3Arc } from 'd3-shape';
 import { pathRound } from 'd3-path';
 import { paintAttrs, type SvgNode } from '../svg/nodes';
@@ -18,10 +19,12 @@ export interface ArcAttrs {
   startAngle: number;
   endAngle: number;
   color: [number, number, number, number];
+  /** Pattern drawn over the fill (see `marks/pattern.ts`); it does not animate. */
+  pattern?: MarkPattern | null;
 }
 
-// from(6) to(6) colorFrom colorTo key(2) delay = 17
-const STRIDE = 17;
+// from(6) to(6) colorFrom colorTo key(2) delay pattern(2) patternColor = 20
+const STRIDE = 20;
 
 const attributes: AttributeSpec<ArcAttrs> = {
   floatsPerInstance: STRIDE,
@@ -43,6 +46,7 @@ const attributes: AttributeSpec<ArcAttrs> = {
     f[o + 14] = item.seriesIndex;
     f[o + 15] = item.dataIndex;
     f[o + 16] = delay;
+    writePattern(f, u, o + 17, b.pattern);
   },
   lerp(a, b, t) {
     return {
@@ -53,6 +57,7 @@ const attributes: AttributeSpec<ArcAttrs> = {
       startAngle: lerpN(a.startAngle, b.startAngle, t),
       endAngle: lerpN(a.endAngle, b.endAngle, t),
       color: lerpColor(a.color, b.color, t),
+      pattern: b.pattern,
     };
   },
   faded(v) {
@@ -83,9 +88,38 @@ layout(location = 5) in vec4 a_colorFrom;
 layout(location = 6) in vec4 a_colorTo;
 layout(location = 7) in vec2 a_key;
 layout(location = 8) in float a_delay;
+layout(location = 9) in vec2 a_pattern;
+layout(location = 10) in vec4 a_patColor;
 out vec2 v_local;
 out vec4 v_arc;
 out vec4 v_color;
+out vec2 v_px;
+flat out vec4 v_pat;
+flat out vec4 v_patColor;
+flat out float v_fade;
+${PATTERN_GLSL}
+// Bounding box (relative to the center) of the sector between radii r0..r1 and angles
+// a0..a1 (0 at 12 o'clock, clockwise): its four corners plus the outer arc's extremes at
+// the cardinal angles it spans. Slices then shade only their own sector's box.
+vec4 sectorBounds(float r0, float r1, float a0, float a1) {
+  float span = a1 - a0;
+  if (span >= 6.2829) return vec4(-r1, -r1, r1, r1);
+  vec2 d0 = vec2(sin(a0), -cos(a0));
+  vec2 d1 = vec2(sin(a1), -cos(a1));
+  vec2 lo = min(min(d0 * r0, d0 * r1), min(d1 * r0, d1 * r1));
+  vec2 hi = max(max(d0 * r0, d0 * r1), max(d1 * r0, d1 * r1));
+  for (int k = 0; k < 4; k++) {
+    float c = float(k) * 1.5707963;
+    float d = c - a0;
+    d -= 6.2831853 * floor(d / 6.2831853);
+    if (d <= span) {
+      vec2 q = vec2(sin(c), -cos(c)) * r1;
+      lo = min(lo, q);
+      hi = max(hi, q);
+    }
+  }
+  return vec4(lo, hi);
+}
 void main() {
   float t = localT(a_delay);
   vec3 A = mix(a_fromA, a_toA, t); // cx, cy, inner
@@ -93,11 +127,20 @@ void main() {
   vec4 c = mix(a_colorFrom, a_colorTo, t);
   float m = hlMatch(a_key);
   float outer = B.x + m * u.hover.x;
-  float ext = outer + 2.0 / u.dpr;
-  vec2 p = A.xy + (a_quad * 2.0 - 1.0) * ext;
-  v_local = p - A.xy;
+  float r1 = max(outer, 0.0);
+  vec4 box = sectorBounds(clamp(A.z, 0.0, r1), r1, B.y, B.z);
+  // Antialiasing margin of the SDF edge.
+  float margin = 2.0 / u.dpr;
+  // The view transform moves the center; radii stay in pixels.
+  vec2 center = viewPx(A.xy);
+  vec2 p = center + mix(box.xy - margin, box.zw + margin, a_quad);
+  v_local = p - center;
   v_arc = vec4(A.z, outer, B.y, B.z);
-  v_color = vec4(c.rgb, c.a * fadeFor(a_key) * u.opacity);
+  v_fade = fadeFor(a_key) * u.opacity;
+  v_color = vec4(c.rgb, c.a * v_fade);
+  v_px = p;
+  v_pat = decodePattern(a_pattern);
+  v_patColor = a_patColor;
   gl_Position = vec4(toClip(p), 0.0, 1.0);
 }
 `;
@@ -107,8 +150,13 @@ ${UNIFORMS_TOKEN}
 in vec2 v_local;
 in vec4 v_arc;
 in vec4 v_color;
+in vec2 v_px;
+flat in vec4 v_pat;
+flat in vec4 v_patColor;
+flat in float v_fade;
 out vec4 outColor;
 const float PI = 3.14159265;
+${PATTERN_GLSL}
 void main() {
   float inner = v_arc.x;
   float outer = v_arc.y;
@@ -125,7 +173,8 @@ void main() {
   vec2 q = vec2(dRad, dAng) + cr;
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cr;
   float cov = clamp(0.5 - d * u.dpr, 0.0, 1.0);
-  outColor = vec4(v_color.rgb * v_color.a, v_color.a) * cov;
+  // The pattern sits in screen pixels: it keeps its size while zooming.
+  outColor = patternOver(vec4(v_color.rgb * v_color.a, v_color.a), v_px, v_pat, v_patColor, v_fade) * cov;
   if (outColor.a <= 0.0) discard;
 }
 `;
@@ -138,7 +187,32 @@ struct VsOut {
   @location(0) localPos: vec2f,
   @location(1) arc: vec4f,
   @location(2) color: vec4f,
+  @location(3) px: vec2f,
+  @location(4) @interpolate(flat) pat: vec4f,
+  @location(5) @interpolate(flat) patColor: vec4f,
+  @location(6) @interpolate(flat) fade: f32,
 };
+${PATTERN_WGSL}
+// Bounding box of the sector (see the GLSL version).
+fn sectorBounds(r0: f32, r1: f32, a0: f32, a1: f32) -> vec4f {
+  let span = a1 - a0;
+  if (span >= 6.2829) { return vec4f(-r1, -r1, r1, r1); }
+  let d0 = vec2f(sin(a0), -cos(a0));
+  let d1 = vec2f(sin(a1), -cos(a1));
+  var lo = min(min(d0 * r0, d0 * r1), min(d1 * r0, d1 * r1));
+  var hi = max(max(d0 * r0, d0 * r1), max(d1 * r0, d1 * r1));
+  for (var k = 0; k < 4; k++) {
+    let c = f32(k) * 1.5707963;
+    var d = c - a0;
+    d -= 6.2831853 * floor(d / 6.2831853);
+    if (d <= span) {
+      let q = vec2f(sin(c), -cos(c)) * r1;
+      lo = min(lo, q);
+      hi = max(hi, q);
+    }
+  }
+  return vec4f(lo, hi);
+}
 @vertex
 fn vs_main(
   @location(0) quad: vec2f,
@@ -150,6 +224,8 @@ fn vs_main(
   @location(6) colorTo: vec4f,
   @location(7) key: vec2f,
   @location(8) delay: f32,
+  @location(9) pattern: vec2f,
+  @location(10) patColor: vec4f,
 ) -> VsOut {
   var o: VsOut;
   let t = localT(delay);
@@ -158,11 +234,19 @@ fn vs_main(
   let c = mix(colorFrom, colorTo, t);
   let m = hlMatch(key);
   let outer = B.x + m * u.hover.x;
-  let ext = outer + 2.0 / u.dpr;
-  let p = A.xy + (quad * 2.0 - 1.0) * ext;
-  o.localPos = p - A.xy;
+  let r1 = max(outer, 0.0);
+  let box = sectorBounds(clamp(A.z, 0.0, r1), r1, B.y, B.z);
+  // Antialiasing margin of the SDF edge.
+  let margin = 2.0 / u.dpr;
+  let center = viewPx(A.xy);
+  let p = center + mix(box.xy - margin, box.zw + margin, quad);
+  o.localPos = p - center;
   o.arc = vec4f(A.z, outer, B.y, B.z);
-  o.color = vec4f(c.rgb, c.a * fadeFor(key) * u.opacity);
+  o.fade = fadeFor(key) * u.opacity;
+  o.color = vec4f(c.rgb, c.a * o.fade);
+  o.px = p;
+  o.pat = decodePattern(pattern);
+  o.patColor = patColor;
   o.position = vec4f(toClip(p), 0.0, 1.0);
   return o;
 }
@@ -184,7 +268,7 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
   let q = vec2f(dRad, dAng) + cr;
   let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - cr;
   let cov = clamp(0.5 - d * u.dpr, 0.0, 1.0);
-  let outColor = vec4f(vin.color.rgb * vin.color.a, vin.color.a) * cov;
+  let outColor = patternOver(vec4f(vin.color.rgb * vin.color.a, vin.color.a), vin.px, vin.pat, vin.patColor, vin.fade) * cov;
   if (outColor.a <= 0.0) { discard; }
   return outColor;
 }
@@ -227,6 +311,8 @@ export class ArcMark extends InstanceMark<ArcAttrs> {
             { name: 'a_colorTo', location: 6, format: 'unorm8x4', offset: 52 },
             { name: 'a_key', location: 7, format: 'float32x2', offset: 56 },
             { name: 'a_delay', location: 8, format: 'float32', offset: 64 },
+            { name: 'a_pattern', location: 9, format: 'float32x2', offset: 68 },
+            { name: 'a_patColor', location: 10, format: 'unorm8x4', offset: 76 },
           ],
         },
       ],
@@ -239,7 +325,10 @@ export class ArcMark extends InstanceMark<ArcAttrs> {
 
   protected override svgShape(a: ArcAttrs, grow: number): Omit<SvgNode, 'key'> | null {
     if (a.color[3] <= 0.002 || a.endAngle <= a.startAngle || a.outerRadius <= 0) return null;
-    return { tag: 'path', attrs: { d: arcD(a.cx, a.cy, a.innerRadius, a.outerRadius + grow, a.startAngle, a.endAngle, this.padding, this.cornerRadius), ...paintAttrs('fill', a.color, this.opacity), 'fill-rule': 'evenodd' } };
+    const d = arcD(a.cx, a.cy, a.innerRadius, a.outerRadius + grow, a.startAngle, a.endAngle, this.padding, this.cornerRadius);
+    const paint = a.pattern ? patternPaint(a.pattern, a.color, this.opacity) : null;
+    const attrs = { d, ...(paint ? paint.attrs : paintAttrs('fill', a.color, this.opacity)), 'fill-rule': 'evenodd' };
+    return paint ? { tag: 'path', attrs, pattern: paint.pattern } : { tag: 'path', attrs };
   }
 
   protected setUniforms(u: GpuUniforms, _frame: FrameState): void {

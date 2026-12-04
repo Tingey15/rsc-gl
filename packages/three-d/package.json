@@ -2,6 +2,27 @@
   "name": "@rsc-gl/3d",
   "version": "0.1.0",
   "description": "3D charts (bars, stacked and shaped bars, scatter, surfaces with contours, pies, ribbons, globes, networks, vector fields, histograms, funnels, treemaps, prism maps, trajectories) for the GPU charting engine. Framework agnostic core plus React bindings at @rsc-gl/3d/react.",
+  "keywords": [
+    "3d",
+    "charts",
+    "chart",
+    "data-visualization",
+    "webgpu",
+    "webgl2",
+    "globe",
+    "surface-plot",
+    "react"
+  ],
+  "homepage": "https://tingey15.github.io/rsc-gl/",
+  "bugs": {
+    "url": "https://github.com/Tingey15/rsc-gl/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tingey15/rsc-gl.git",
+    "directory": "packages/three-d"
+  },
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -16,29 +37,41 @@
       "types": "./dist/react.d.ts",
       "@rsc-gl/source": "./src/react.tsx",
       "default": "./dist/react.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
-    "src"
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.map"
   ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b && node ../../scripts/fix-dist-imports.mjs",
+    "prepack": "node ../../scripts/pack-manifest.mjs clean && npm run build && node ../../scripts/pack-manifest.mjs prepack",
+    "postpack": "node ../../scripts/pack-manifest.mjs postpack"
   },
   "dependencies": {
     "@rsc-gl/core": "0.1.0",
     "@rsc-gl/gpu": "0.1.0",
-    "@rsc-gl/react": "0.1.0",
     "d3-geo": "^3.1.2",
     "d3-hierarchy": "^3.1.3",
     "earcut": "^3.2.4"
   },
   "peerDependencies": {
+    "@rsc-gl/react": ">=0.1.0 <1.0.0",
     "react": ">=18"
   },
   "peerDependenciesMeta": {
+    "@rsc-gl/react": {
+      "optional": true
+    },
     "react": {
       "optional": true
     }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

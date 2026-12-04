@@ -18,6 +18,32 @@ export interface HeatmapSeriesOptions extends BaseSeriesOptions {
   cellGap?: number;
   borderRadius?: number;
   showValues?: boolean;
+  /**
+   * Raw points instead of cells: x values, counted with `y` into a grid of `binsX` × `binsY` cells
+   * whose value is the number of points in them. Rows binned by `xField` / `yField` work too: set `bins`.
+   */
+  x?: ArrayLike<number>;
+  /** Raw y values, the same length as `x`. */
+  y?: ArrayLike<number>;
+  /** Raw points: bins on both axes, a count or explicit edges. Setting it bins rows too. Default 10. */
+  bins?: number | ReadonlyArray<number>;
+  /** Raw points: bins on the x axis (overrides `bins`). */
+  binsX?: number | ReadonlyArray<number>;
+  /** Raw points: bins on the y axis (overrides `bins`). */
+  binsY?: number | ReadonlyArray<number>;
+  /** Raw points: fixed x range of the grid (values outside are skipped). */
+  domainX?: [number, number];
+  /** Raw points: fixed y range of the grid. */
+  domainY?: [number, number];
+  /** Raw points: round bin edges to nice numbers. Default true unless a domain is set. */
+  nice?: boolean;
+  /**
+   * Raw points: where they are counted. 'auto' uses the GPU (WebGPU compute) from `gpuThreshold` points
+   * when the chart's device can compute; counts are identical either way. Default 'auto'.
+   */
+  binning?: 'auto' | 'cpu' | 'gpu';
+  /** Raw points: count from which 'auto' bins on the GPU. Default 250,000. */
+  gpuThreshold?: number;
 }
 
 export interface CandlestickSeriesOptions extends BaseSeriesOptions {
@@ -98,9 +124,14 @@ export interface TreemapSeriesOptions extends BaseSeriesOptions {
   root?: TreemapNode;
   tile?: 'squarify' | 'binary' | 'slice' | 'dice' | 'sliceDice';
   padding?: number;
-  /** Depth of nodes that are drawn (1 = top level children). */
+  /** Depth of nodes that are drawn (1 = top level children), counted from `focus`. */
   depth?: number;
   showLabels?: boolean;
+  /**
+   * Node to zoom into: names from the root's children down (e.g. `['Technology', 'Cloud']`). Its children
+   * fill the plot, and changing it animates the tiles. `drilldownPlugin` sets it from clicks.
+   */
+  focus?: string[];
 }
 
 export interface SankeyLink {
@@ -183,6 +214,11 @@ export interface SunburstSeriesOptions extends BaseSeriesOptions {
   innerRadius?: number | string;
   cornerRadius?: number;
   showLabels?: boolean;
+  /**
+   * Node to zoom into: names from the root's children down. It fills the center and its descendants
+   * the rings; changing it animates the arcs. `drilldownPlugin` sets it from clicks.
+   */
+  focus?: string[];
 }
 
 export interface ChordSeriesOptions extends BaseSeriesOptions {

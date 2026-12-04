@@ -1,5 +1,6 @@
 import { inferGranularity, type Formatter, type NumberFormatOptions, type TimeGranularity } from '../format/format';
-import { createScale, GRANULARITY_MS, isOrdinal, isTimeScale, timeTickInterval, type DomainValue, type ScaleType } from '../scales/scales';
+import { createScale, GRANULARITY_MS, type ChartScale, isOrdinal, isTimeScale, timeTickInterval, type DomainValue, type ScaleType } from '../scales/scales';
+import { resolveTimeZone } from '../scales/timezone';
 import type { AxisRequirement, Rect, ResolvedAxis, ResolvedSeries, SeriesDefinition } from '../series/types';
 import type { ChartTheme } from '../theme/theme';
 import type { AxisOptions, Datum, Margin } from '../types';
@@ -45,6 +46,10 @@ export interface AxisLayout extends ResolvedAxis {
   granularity?: TimeGranularity;
   /** Distances from the axis line to each band of the axis (px). */
   box?: AxisBox;
+  /** Category axes: every category, before a zoom window picked a slice of them. */
+  categories?: DomainValue[];
+  /** Category axes: index (in `categories`) of the first category shown. */
+  zoomStart?: number;
 }
 
 /** Where each part of an axis sits, measured outward from the axis line. */
@@ -162,14 +167,24 @@ export function axisNumberOptions(axis: AxisOptions): NumberFormatOptions | unde
   return axis.currencyCode || axis.currencyLocale ? { currencyCode: axis.currencyCode, currencyLocale: axis.currencyLocale } : undefined;
 }
 
+/**
+ * Time zone that an axis lays out and labels its times in: the axis
+ * `timeZone` when it is a valid IANA name, else 'UTC' for utc scales and
+ * local (undefined) otherwise.
+ */
+export function axisTimeZone(axis: Pick<AxisOptions, 'timeZone'> | undefined, scaleType: ScaleType): string | undefined {
+  return resolveTimeZone(axis?.timeZone) ?? (scaleType === 'utc' ? 'UTC' : undefined);
+}
+
 function makeFormat(axis: AxisOptions, scaleType: ScaleType, formatter: Formatter, granularity: () => TimeGranularity | undefined) {
   const numOpts = axisNumberOptions(axis);
+  const timeZone = axisTimeZone(axis, scaleType);
   return (value: DomainValue, location: 'tick' | 'tooltip'): string => {
     if (axis.valueFormatter) return axis.valueFormatter(value, { location });
     if (isOrdinal(scaleType)) {
       if (typeof value === 'number' && axis.labelFormat === 'time') {
         const g = axis.granularity ?? 'day';
-        const [a, b] = formatter.timeTick(value, g);
+        const [a, b] = formatter.timeTick(value, g, timeZone);
         return location === 'tooltip' && b ? `${a} ${b}` : a;
       }
       if (typeof value === 'number' && axis.numberFormat) return formatter.number(value, axis.numberFormat, numOpts);
@@ -178,8 +193,9 @@ function makeFormat(axis: AxisOptions, scaleType: ScaleType, formatter: Formatte
     const n = Number(value);
     if (isTimeScale(scaleType) || axis.labelFormat === 'time') {
       const g = axis.granularity ?? granularity() ?? 'day';
-      if (location === 'tooltip') return new Date(n).toLocaleString(formatter.locale, { dateStyle: 'medium', ...(g === 'hour' || g === 'minute' || g === 'second' ? { timeStyle: 'short' } : {}) });
-      return formatter.timeTick(n, g)[0];
+      if (location === 'tooltip')
+        return new Date(n).toLocaleString(formatter.locale, { dateStyle: 'medium', ...(g === 'hour' || g === 'minute' || g === 'second' ? { timeStyle: 'short' } : {}), ...(timeZone ? { timeZone } : {}) });
+      return formatter.timeTick(n, g, timeZone)[0];
     }
     if (axis.labelFormat === 'percentage') return formatter.number(n, '~%');
     if (axis.labelFormat === 'duration') return formatter.duration(n);
@@ -361,10 +377,20 @@ function continuousTicks(axis: AxisLayout, length: number, measure: Measure, the
   return values;
 }
 
+/** Median gap between consecutive tick values (ms), or undefined with fewer than two ticks. */
+function tickStep(values: readonly DomainValue[]): number | undefined {
+  const t = values.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+  const gaps: number[] = [];
+  for (let i = 1; i < t.length; i++) if (t[i] > t[i - 1]) gaps.push(t[i] - t[i - 1]);
+  if (!gaps.length) return undefined;
+  gaps.sort((a, b) => a - b);
+  return gaps[gaps.length >> 1];
+}
+
 /** Time ticks at a granularity's interval, taking every n-th unit when they would not fit. */
 function granularityTicks(axis: AxisLayout, g: TimeGranularity, length: number, measure: Measure, theme: ChartTheme): DomainValue[] {
   const s = axis.scale;
-  const utc = axis.scaleType === 'utc';
+  const zone = axis.scale.timeZone;
   axis.granularity = g;
   const d = s.domain().map(Number);
   const span = Math.abs(d[d.length - 1] - d[0]);
@@ -377,10 +403,10 @@ function granularityTicks(axis: AxisLayout, g: TimeGranularity, length: number, 
   const fit = Math.max(1, Math.floor(Math.abs(length) / Math.max(1, slot)));
   const estimate = span / GRANULARITY_MS[g];
   let step = Math.max(1, Math.ceil(estimate / fit));
-  let values = s.ticks(timeTickInterval(g, utc, step));
+  let values = s.ticks(timeTickInterval(g, zone === 'UTC', step, zone));
   for (let i = 0; i < 12 && values.length > fit + 1; i++) {
     step = Math.max(step + 1, Math.ceil((step * values.length) / (fit + 1)));
-    values = s.ticks(timeTickInterval(g, utc, step));
+    values = s.ticks(timeTickInterval(g, zone === 'UTC', step, zone));
   }
   return values;
 }
@@ -397,7 +423,7 @@ function computeTicks(axis: AxisLayout, length: number, measure: Measure, theme:
   else values = continuousTicks(axis, length, measure, theme);
   if (isTimeScale(axis.scaleType)) {
     const d = s.domain().map(Number);
-    axis.granularity = o.granularity ?? inferGranularity(Math.abs(d[1] - d[0]), Math.max(1, values.length));
+    axis.granularity = o.granularity ?? inferGranularity(Math.abs(d[1] - d[0]), Math.max(1, values.length), tickStep(values));
   } else if (ordinal && o.labelFormat === 'time') {
     axis.granularity = o.granularity ?? 'day';
   }
@@ -458,13 +484,30 @@ function computeTicks(axis: AxisLayout, length: number, measure: Measure, theme:
     const every = Math.max(1, Math.ceil(((theme.fontSize + 4) * rows) / step));
     if (every > 1) ticks.forEach((t, i) => i % every !== 0 && (t.label = ''));
   }
+  if (s.breaks?.length && !explicit) ticks = spaceBrokenTicks(ticks, axis.direction === 'y' ? theme.fontSize * 1.25 : (t) => widthAt(measure, t.label, t.fontWeight ?? o.labelFontWeight) + 8);
   axis.ticks = ticks;
+}
+
+/**
+ * Broken axes: ticks of neighbouring pieces can sit close together across a gap. Keeps ticks in axis
+ * order and drops one whose label would overlap the last kept one (`room`: label extent along the axis).
+ */
+function spaceBrokenTicks(ticks: AxisTick[], room: number | ((t: AxisTick) => number)): AxisTick[] {
+  const extent = (t: AxisTick) => (typeof room === 'number' ? room : room(t));
+  const sorted = [...ticks].sort((a, b) => a.pos - b.pos);
+  const out: AxisTick[] = [];
+  for (const t of sorted) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(t.pos - prev.pos) < (extent(prev) + extent(t)) / 2) continue;
+    out.push(t);
+  }
+  return out;
 }
 
 let timeFormatterRef: Formatter | null = null;
 function timeTickParts(v: DomainValue, axis: AxisLayout): [string, string] | null {
   if (!timeFormatterRef || !axis.granularity) return null;
-  return timeFormatterRef.timeTick(Number(v), axis.granularity);
+  return timeFormatterRef.timeTick(Number(v), axis.granularity, axisTimeZone(axis.options, axis.scaleType));
 }
 
 function truncate(text: string, max: number, measure: Measure): string {
@@ -527,11 +570,12 @@ export function layoutCartesian(input: CartesianInput): CartesianLayout {
     const o = seed.options;
     let zoomed = input.zoom?.get(seed.id);
     let domain = seed.domain;
+    let zoomStart = 0;
     // Category axes zoom by an index range into their category list.
     if (zoomed && isOrdinal(seed.scaleType) && domain) {
-      const i0 = Math.max(0, Math.round(Math.min(zoomed[0], zoomed[1])));
-      const i1 = Math.min(domain.length - 1, Math.round(Math.max(zoomed[0], zoomed[1])));
+      const [i0, i1] = categoryWindow(domain.length, zoomed);
       domain = domain.slice(i0, i1 + 1);
+      zoomStart = i0;
       zoomed = undefined;
     }
     const scale = createScale({
@@ -547,6 +591,8 @@ export function layoutCartesian(input: CartesianInput): CartesianLayout {
       domainLimit: zoomed ? 'strict' : (o.domainLimit ?? (isTimeScale(seed.scaleType) ? 'strict' : 'nice')),
       // With tick limits the domain is rounded to the same count as the ticks.
       tickNumber: limited(o) ? targetCount(o, seed.direction, range[1] - range[0]) : o.tickNumber,
+      timeZone: o.timeZone,
+      breaks: o.breaks,
     });
     const layout: AxisLayout = {
       id: seed.id,
@@ -560,6 +606,10 @@ export function layoutCartesian(input: CartesianInput): CartesianLayout {
       size: 0,
       offset: 0,
     };
+    if (isOrdinal(seed.scaleType)) {
+      layout.categories = seed.domain;
+      layout.zoomStart = zoomStart;
+    }
     layout.format = makeFormat(o, seed.scaleType, formatter, () => layout.granularity);
     return layout;
   };
@@ -671,19 +721,116 @@ export function layoutCartesian(input: CartesianInput): CartesianLayout {
     a.size = prev.size;
     a.offset = prev.offset;
     a.box = prev.box;
-    // Ordinal labels never overflow their reserved width: truncate with an ellipsis and keep the full text.
-    if (isOrdinal(a.scaleType)) {
-      const limit = labelLimitPx(a, a.direction === 'y' ? 160 : a.options.tickLabelAngle ? 140 : Infinity);
-      if (Number.isFinite(limit))
-        a.ticks.forEach((t) => {
-          const full = t.label;
-          const weight = t.fontWeight ?? a.options.labelFontWeight;
-          t.label = truncate(full, limit, (s) => widthAt(measure, s, weight));
-          if (t.label !== full) t.fullLabel = full;
-        });
-    }
+    truncateOrdinal(a, measure);
   }
   return { plot, xAxes, yAxes };
+}
+
+/** Ordinal labels never overflow their reserved width: truncate with an ellipsis and keep the full text. */
+function truncateOrdinal(a: AxisLayout, measure: Measure): void {
+  if (!isOrdinal(a.scaleType)) return;
+  const limit = labelLimitPx(a, a.direction === 'y' ? 160 : a.options.tickLabelAngle ? 140 : Infinity);
+  if (Number.isFinite(limit))
+    a.ticks.forEach((t) => {
+      const full = t.label;
+      const weight = t.fontWeight ?? a.options.labelFontWeight;
+      t.label = truncate(full, limit, (s) => widthAt(measure, s, weight));
+      if (t.label !== full) t.fullLabel = full;
+    });
+}
+
+/** First and last category index of a category-axis zoom window (rounded and clamped, as layout does). */
+function categoryWindow(n: number, w: [number, number]): [number, number] {
+  return [Math.max(0, Math.round(Math.min(w[0], w[1]))), Math.min(n - 1, Math.round(Math.max(w[0], w[1])))];
+}
+
+/** What `rezoomAxis` needs besides the axis: the chart's formatter, theme and text measure. */
+export interface RezoomEnv {
+  formatter: Formatter;
+  theme: ChartTheme;
+  measure: Measure;
+}
+
+/**
+ * The axis as a full layout would build it for another zoom window, without looking at the data: same
+ * pixel range, size and position, new scale, ticks and labels. `window` is the zoom window (a value range;
+ * an index range for category axes) or null for no zoom, which needs `full` (the unzoomed domain) on
+ * continuous axes. Used to redraw the axes during a zoom / pan gesture while the GPU moves the marks.
+ * Returns null when the axis cannot be re-zoomed this way.
+ */
+export function rezoomAxis(a: AxisLayout, window: [number, number] | null, full: [number, number] | null, env: RezoomEnv): AxisLayout | null {
+  timeFormatterRef = env.formatter;
+  const o = a.options;
+  const range = a.scale.range() as [number, number];
+  let scale: ChartScale;
+  let zoomStart: number | undefined;
+  if (isOrdinal(a.scaleType)) {
+    const cats = a.categories;
+    if (!cats?.length) return null;
+    const [i0, i1] = window ? categoryWindow(cats.length, window) : [0, cats.length - 1];
+    if (i1 < i0) return null;
+    scale = createScale({
+      type: a.scaleType,
+      domain: cats.slice(i0, i1 + 1),
+      range,
+      paddingInner: o.categoryGapRatio ?? (a.scaleType === 'band' ? 0.2 : undefined),
+      paddingOuter: o.categoryOuterGapRatio,
+    });
+    zoomStart = i0;
+  } else {
+    const d = window ?? full;
+    if (!d || !Number.isFinite(d[0]) || !Number.isFinite(d[1]) || d[0] === d[1]) return null;
+    // The range is already flipped for reversed axes.
+    scale = createScale({ type: a.scaleType, domain: [d[0], d[1]], range, min: d[0], max: d[1], domainLimit: 'strict', timeZone: o.timeZone, breaks: o.breaks });
+  }
+  const next: AxisLayout = { ...a, scale, ticks: [], granularity: undefined, zoomStart, format: () => '' };
+  next.format = makeFormat(o, a.scaleType, env.formatter, () => next.granularity);
+  computeTicks(next, Math.abs(range[1] - range[0]), env.measure, env.theme);
+  truncateOrdinal(next, env.measure);
+  return next;
+}
+
+/**
+ * The affine map (scale, translate) from pixels of scale `from` to pixels of scale `to`, two windows of the
+ * same axis. Every axis maps data to pixels with a monotonic function (linear, log, time, pow on a
+ * continuous axis; an index times the step on a category axis), so a change of window is affine in pixels.
+ * `fromStart` / `toStart`: index of the first shown category on category axes. Null when degenerate.
+ */
+export function scaleViewTransform(from: ChartScale, to: ChartScale, fromStart = 0, toStart = 0): [number, number] | null {
+  if (from.type !== to.type) return null;
+  // Broken scales are piecewise linear: a change of window is not affine in pixels.
+  if (from.breaks?.length || to.breaks?.length) return null;
+  if (isOrdinal(from.type)) {
+    // Pixel of category index 0 and the signed step between categories.
+    const origin = (sc: ChartScale, start: number) => {
+      const d = sc.domain();
+      if (!d.length) return null;
+      const r = sc.range();
+      const step = d.length > 1 ? sc.map(d[1]) - sc.map(d[0]) : sc.step() * Math.sign(r[1] - r[0] || 1);
+      if (!Number.isFinite(step) || Math.abs(step) < 1e-12) return null;
+      return { p0: sc.map(d[0]) - start * step, step };
+    };
+    const a = origin(from, fromStart);
+    const b = origin(to, toStart);
+    if (!a || !b) return null;
+    const s = b.step / a.step;
+    return [s, b.p0 - s * a.p0];
+  }
+  const d = from.domain().map(Number);
+  const v0 = d[0];
+  const v1 = d[d.length - 1];
+  const p0 = from.map(v0);
+  const p1 = from.map(v1);
+  const q0 = to.map(v0);
+  const q1 = to.map(v1);
+  if (![p0, p1, q0, q1].every(Number.isFinite) || Math.abs(p1 - p0) < 1e-9) return null;
+  const s = (q1 - q0) / (p1 - p0);
+  return [s, q0 - s * p0];
+}
+
+/** `scaleViewTransform` between two layouts of an axis. */
+export function axisViewTransform(from: AxisLayout, to: AxisLayout): [number, number] | null {
+  return scaleViewTransform(from.scale, to.scale, from.zoomStart ?? 0, to.zoomStart ?? 0);
 }
 
 /* ----------------------------------------------------------------------------
@@ -899,6 +1046,70 @@ function drawLabels(g: CanvasRenderingContext2D, a: AxisLayout, plot: Rect, them
   g.globalAlpha = 1;
 }
 
+/** Pixel spans `[start, end]` (ascending) of the gaps of a broken axis. */
+export function axisBreakSpans(a: AxisLayout): [number, number][] {
+  const out: [number, number][] = [];
+  for (const b of a.scale.breaks ?? []) {
+    const p0 = a.scale.map(b.from);
+    const p1 = a.scale.map(b.to);
+    if (Number.isFinite(p0) && Number.isFinite(p1) && p0 !== p1) out.push([Math.min(p0, p1), Math.max(p0, p1)]);
+  }
+  return out;
+}
+
+/** The axis line from `from` to `to` along the axis at `across`, leaving out the gaps of a broken axis. */
+function strokeAxisLine(g: CanvasRenderingContext2D, a: AxisLayout, from: number, to: number, across: number): void {
+  const x = a.direction === 'x';
+  g.beginPath();
+  let at = from;
+  for (const [p0, p1] of axisBreakSpans(a)) {
+    if (p1 <= from || p0 >= to) continue;
+    if (p0 > at) {
+      g.moveTo(x ? at : across, x ? across : at);
+      g.lineTo(x ? p0 : across, x ? across : p0);
+    }
+    at = Math.max(at, p1);
+  }
+  if (to > at) {
+    g.moveTo(x ? at : across, x ? across : at);
+    g.lineTo(x ? to : across, x ? across : to);
+  }
+  g.stroke();
+}
+
+/**
+ * Break markers of a broken axis: a faint band across the plot over each gap and a pair of zigzags
+ * across the axis line at its edges. `origin`: the axis line's position across the axis.
+ */
+function drawBreaks(g: CanvasRenderingContext2D, a: AxisLayout, plot: Rect, theme: ChartTheme, origin: number): void {
+  const spans = axisBreakSpans(a);
+  if (!spans.length) return;
+  const x = a.direction === 'x';
+  const lo = x ? plot.x : plot.y;
+  const hi = x ? plot.x + plot.width : plot.y + plot.height;
+  g.save();
+  g.fillStyle = theme.gridColor;
+  g.strokeStyle = theme.axisColor;
+  g.lineWidth = 1.25;
+  for (const [p0, p1] of spans) {
+    if (p1 < lo || p0 > hi) continue;
+    if (x) g.fillRect(p0, plot.y, p1 - p0, plot.height);
+    else g.fillRect(plot.x, p0, plot.width, p1 - p0);
+    // Zigzags straddle the axis line: 8 px on each side, 4 teeth.
+    for (const edge of [p0, p1]) {
+      g.beginPath();
+      for (let i = 0; i <= 4; i++) {
+        const c = origin - 8 + i * 4;
+        const e = edge + (i % 2 === 0 ? -1.5 : 1.5);
+        if (i === 0) g.moveTo(x ? e : c, x ? c : e);
+        else g.lineTo(x ? e : c, x ? c : e);
+      }
+      g.stroke();
+    }
+  }
+  g.restore();
+}
+
 /** Draws axis lines, ticks, labels and titles on the 2D overlay. */
 export function drawAxes(g: CanvasRenderingContext2D, layout: CartesianLayout, theme: ChartTheme): void {
   const { plot } = layout;
@@ -917,12 +1128,8 @@ export function drawAxes(g: CanvasRenderingContext2D, layout: CartesianLayout, t
       const bottom = a.position === 'bottom';
       const y0 = bottom ? plot.y + plot.height + a.offset : plot.y - a.offset;
       const dir = bottom ? 1 : -1;
-      if (!o.disableLine) {
-        g.beginPath();
-        g.moveTo(plot.x, Math.round(y0) + 0.5);
-        g.lineTo(plot.x + plot.width, Math.round(y0) + 0.5);
-        g.stroke();
-      }
+      if (!o.disableLine) strokeAxisLine(g, a, plot.x, plot.x + plot.width, Math.round(y0) + 0.5);
+      drawBreaks(g, a, plot, theme, y0);
       g.textAlign = 'center';
       g.textBaseline = bottom ? 'top' : 'bottom';
       const box = a.box;
@@ -965,12 +1172,8 @@ export function drawAxes(g: CanvasRenderingContext2D, layout: CartesianLayout, t
       const left = a.position === 'left';
       const x0 = left ? plot.x - a.offset : plot.x + plot.width + a.offset;
       const dir = left ? -1 : 1;
-      if (!o.disableLine) {
-        g.beginPath();
-        g.moveTo(Math.round(x0) + 0.5, plot.y);
-        g.lineTo(Math.round(x0) + 0.5, plot.y + plot.height);
-        g.stroke();
-      }
+      if (!o.disableLine) strokeAxisLine(g, a, plot.y, plot.y + plot.height, Math.round(x0) + 0.5);
+      drawBreaks(g, a, plot, theme, x0);
       g.textAlign = left ? 'right' : 'left';
       g.textBaseline = 'middle';
       const box = a.box;

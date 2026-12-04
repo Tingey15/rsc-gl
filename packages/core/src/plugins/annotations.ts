@@ -265,20 +265,26 @@ export function annotationsPlugin(options: AnnotationsPluginOptions = {}): Chart
         const ordinal = isOrdinal(xa.scaleType);
         const time = isTimeScale(xa.scaleType);
         const cats = ordinal ? xa.scale.domain().map(String) : [];
-        const xOf = (v: unknown) => (ordinal ? cats.indexOf(String(v)) : toNum(v, time));
+        const method = t.method ?? 'linear';
+        // Categories are numbered 1, 2, 3… for fits that take a logarithm of x (ln 0 is undefined), 0, 1, 2… otherwise.
+        const base = ordinal && (method === 'logarithmic' || method === 'power') ? 1 : 0;
+        const xOf = (v: unknown) => (ordinal ? cats.indexOf(String(v)) + base : toNum(v, time));
         const skip = t.excludeDataKeys?.length ? (d: Record<string, unknown> | undefined) => !!d && t.excludeDataKeys!.some((k) => !!d[k]) : null;
         const pts: XY[] = s.points
           .filter((p) => p.y !== null && !(skip && skip(p.datum as Record<string, unknown> | undefined)))
           .map((p) => ({ x: xOf(p.x), y: p.y1 ?? (p.y as number) }));
-        const fit = trend(pts, t.method ?? 'linear', { partialWindows: t.hidePartialWindows === false });
-        const px = (x: number) => (ordinal ? xa.scale.map(cats[Math.round(x)] ?? cats[0]) + xa.scale.bandwidth() / 2 : xa.scale.map(x));
+        const fit = trend(pts, method, { partialWindows: t.hidePartialWindows === false });
+        // On category axes a fractional index sits between category centers, so curves stay smooth.
+        const c0 = ordinal && cats.length ? xa.scale.map(cats[0]) + xa.scale.bandwidth() / 2 : 0;
+        const step = ordinal && cats.length > 1 ? xa.scale.map(cats[1]) + xa.scale.bandwidth() / 2 - c0 : 0;
+        const px = (x: number) => (ordinal ? c0 + (x - base) * step : xa.scale.map(x));
         let path: XY[] = [];
         if (fit.points) path = fit.points;
         else if (fit.at && pts.length) {
           const dom = xa.scale.domain();
           const lo = t.extend && !ordinal ? Number(dom[0]) : minOf(pts.map((p) => p.x));
           const hi = t.extend && !ordinal ? Number(dom[dom.length - 1]) : maxOf(pts.map((p) => p.x));
-          const n = (t.method ?? 'linear') === 'linear' ? 2 : 64;
+          const n = method === 'linear' ? 2 : 64;
           path = Array.from({ length: n }, (_, k) => {
             const x = lo + ((hi - lo) * k) / (n - 1);
             return { x, y: fit.at!(x) };

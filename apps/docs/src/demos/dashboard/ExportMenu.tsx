@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { collectExportNodes, downloadBlob, exportPng, exportSvg, printSvg, type ExportProgress } from '@rsc-gl/react';
+import { collectExportNodes, downloadBlob, exportPdf, exportPng, exportSvg, printSvg, type ExportProgress } from '@rsc-gl/react';
 import { Chart3D } from '@rsc-gl/3d';
 // The docs self-host Inter; the exported SVG embeds the same file as base64, so text matches on any machine.
 import interLatin from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
 
-type Kind = 'svg' | 'png2' | 'png3' | 'png4' | 'print';
+type Kind = 'svg' | 'pdf' | 'png2' | 'png3' | 'png4' | 'print';
 const ITEMS: { kind: Kind; label: string; hint: string }[] = [
   { kind: 'svg', label: 'SVG (vector)', hint: 'Editable, any zoom' },
   { kind: 'png2', label: 'PNG 2×', hint: 'Slides, docs' },
   { kind: 'png3', label: 'PNG 3×', hint: 'Retina screens' },
   { kind: 'png4', label: 'PNG 4×', hint: 'Print, posters' },
-  { kind: 'print', label: 'Print / PDF', hint: 'Vector pages, charts kept whole' },
+  { kind: 'pdf', label: 'PDF (A4)', hint: 'Vector pages, no print dialog' },
+  { kind: 'print', label: 'Print', hint: 'Vector pages, charts kept whole' },
 ];
 
 const FONTS = [{ family: ['Inter', 'Inter Variable'], url: interLatin, format: 'woff2' }];
@@ -88,7 +89,12 @@ export function ExportMenu({
       const nodes = collectExportNodes(root, { resolveChart: (el) => Chart3D.fromElement(el.querySelector('canvas')) });
       const options = { root, fonts: FONTS, title, onProgress: setProgress };
       const fallbacks = (raster: string[]) => (raster.length ? `; raster fallback: ${raster.join(', ')}` : '');
-      if (kind === 'png2' || kind === 'png3' || kind === 'png4') {
+      if (kind === 'pdf') {
+        // PDF text uses the built-in Helvetica, so the web fonts are not fetched.
+        const res = await exportPdf(nodes, { root, title, paper: 'a4', onProgress: setProgress });
+        downloadBlob(res.blob, `${fileName}.pdf`);
+        setStatus(`Saved ${fileName}.pdf: ${res.pages} page${res.pages === 1 ? '' : 's'}, ${Math.round(res.blob.size / 1024)} KB, ${res.vector.length} vector charts${fallbacks(res.raster)}.`);
+      } else if (kind === 'png2' || kind === 'png3' || kind === 'png4') {
         const scale = Number(kind.slice(3));
         const res = await exportPng(nodes, { ...options, scale });
         const name = `${fileName}@${scale}x.png`;

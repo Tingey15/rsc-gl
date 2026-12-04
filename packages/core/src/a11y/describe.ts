@@ -2,6 +2,7 @@ import type { Formatter } from '../format/format';
 import type { DomainValue } from '../scales/scales';
 import { formatSeriesValue } from '../series/format-value';
 import type { DescribeContext, ResolvedSeries, SeriesPoint } from '../series/types';
+import { currentMessages } from '../i18n/messages';
 
 /**
  * Building blocks for screen reader sentences: item announcements
@@ -10,7 +11,7 @@ import type { DescribeContext, ResolvedSeries, SeriesPoint } from '../series/typ
 
 /** A value formatted the way the series' tooltip shows it ("no value" for gaps). */
 export function valueText(s: ResolvedSeries, v: number | null | undefined, f: Formatter, dataIndex?: number): string {
-  if (v === null || v === undefined || Number.isNaN(v)) return 'no value';
+  if (v === null || v === undefined || Number.isNaN(v)) return currentMessages().noValue;
   return formatSeriesValue(s, v, f, 'tooltip', dataIndex) || f.number(v);
 }
 
@@ -34,13 +35,18 @@ export function percentText(part: number, total: number, f: Formatter): string {
 
 /** "A", "A and B", "A, B and C". */
 export function listText(items: string[]): string {
-  if (items.length <= 1) return items[0] ?? '';
-  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+  return currentMessages().list(items);
+}
+
+/** A list of at most `max` names, "and more" when it was cut. */
+export function listSome(items: string[], max: number): string {
+  const text = listText(items.slice(0, max));
+  return items.length > max ? currentMessages().andMore(text) : text;
 }
 
 /** "1 point", "3 points". */
-export function plural(n: number, word: string, f?: Formatter, many = `${word}s`): string {
-  return `${f ? f.number(n) : n} ${n === 1 ? word : many}`;
+export function plural(n: number, word: string, f?: Formatter, many?: string): string {
+  return currentMessages().plural(f ? f.number(n) : String(n), n, word, many);
 }
 
 /** The points of a series that are drawn (not hidden, with a value). */
@@ -75,15 +81,17 @@ function relativeTrend(values: number[]): number {
 /** "trending up", "trending down" or "roughly flat". */
 export function trendText(values: number[]): string {
   const t = relativeTrend(values);
-  return t > 0.25 ? 'trending up' : t < -0.25 ? 'trending down' : 'roughly flat';
+  const m = currentMessages();
+  return t > 0.25 ? m.trendingUp : t < -0.25 ? m.trendingDown : m.roughlyFlat;
 }
 
 /** Change between two values as a sentence fragment: "up 12 (8%)". */
 export function changeText(s: ResolvedSeries, from: number, to: number, f: Formatter): string {
   const d = to - from;
-  if (d === 0) return 'unchanged';
-  const pct = from !== 0 ? ` (${f.number(Math.abs(d / from), Math.abs(d / from) < 0.1 ? '.1~%' : '.0%')})` : '';
-  return `${d > 0 ? 'up' : 'down'} ${valueText(s, Math.abs(d), f)}${pct}`;
+  const m = currentMessages();
+  if (d === 0) return m.unchanged;
+  const pct = from !== 0 ? f.number(Math.abs(d / from), Math.abs(d / from) < 0.1 ? '.1~%' : '.0%') : undefined;
+  return m.change(d > 0 ? 'up' : 'down', valueText(s, Math.abs(d), f), pct);
 }
 
 /**
@@ -92,7 +100,8 @@ export function changeText(s: ResolvedSeries, from: number, to: number, f: Forma
  */
 export function seriesSummary(s: ResolvedSeries, f: Formatter, ctx?: DescribeContext, options: { trend?: boolean } = {}): string {
   const pts = shownPoints(s);
-  if (!pts.length) return `${s.label}: no values.`;
+  const m = currentMessages();
+  if (!pts.length) return m.seriesNoValues(s.label);
   let lo = pts[0];
   let hi = pts[0];
   for (const p of pts) {
@@ -100,12 +109,12 @@ export function seriesSummary(s: ResolvedSeries, f: Formatter, ctx?: DescribeCon
     if ((p.y as number) > (hi.y as number)) hi = p;
   }
   const at = (p: SeriesPoint) => `${valueText(s, p.y, f, p.index)} (${xText(s, p.x, ctx)})`;
-  const parts = [`${s.label}: ${plural(pts.length, 'value', f)}`, `lowest ${at(lo)}`, `highest ${at(hi)}`];
+  const parts = [`${s.label}: ${m.values(f.number(pts.length), pts.length)}`, m.lowest(at(lo)), m.highest(at(hi))];
   if (options.trend !== false && pts.length > 1) {
     const first = pts[0];
     const last = pts[pts.length - 1];
     parts.push(
-      `${trendText(pts.map((p) => p.y as number))}, ${changeText(s, first.y as number, last.y as number, f)} from ${xText(s, first.x, ctx)} to ${xText(s, last.x, ctx)}`,
+      `${trendText(pts.map((p) => p.y as number))}, ${changeText(s, first.y as number, last.y as number, f)} ${m.fromTo(xText(s, first.x, ctx), xText(s, last.x, ctx))}`,
     );
   }
   return `${parts.join(', ')}.`;
@@ -114,7 +123,7 @@ export function seriesSummary(s: ResolvedSeries, f: Formatter, ctx?: DescribeCon
 /** Up to `max` series summaries, then a count of the rest. */
 export function summarizeEach<S extends ResolvedSeries<any>>(series: S[], one: (s: S) => string, max = 4): string {
   const out = series.slice(0, max).map(one);
-  if (series.length > max) out.push(`${series.length - max} more series.`);
+  if (series.length > max) out.push(currentMessages().moreSeriesSummary(series.length - max));
   return out.join(' ');
 }
 
@@ -124,13 +133,24 @@ export function summarizeEach<S extends ResolvedSeries<any>>(series: S[], one: (
  */
 export function shareSummary(s: ResolvedSeries, f: Formatter, noun: string, nameOf: (p: SeriesPoint) => string = (p) => p.label ?? plainX(p.x)): string {
   const pts = shownPoints(s);
-  if (!pts.length) return `No ${noun}s.`;
+  const m = currentMessages();
+  if (!pts.length) return m.shareNone(noun);
   const total = pts.reduce((a, p) => a + Math.max(0, p.y as number), 0);
   const sorted = [...pts].sort((a, b) => (b.y as number) - (a.y as number));
   const top = sorted[0];
   const small = sorted[sorted.length - 1];
-  const smallest = sorted.length > 2 ? ` Smallest: ${nameOf(small)}, ${percentText(small.y as number, total, f)}.` : '';
-  return `Total ${valueText(s, total, f)} across ${plural(pts.length, noun, f)}. Largest: ${nameOf(top)}, ${percentText(top.y as number, total, f)} (${valueText(s, top.y, f, top.index)}).${smallest}`;
+  const three = sorted.length > 2;
+  return m.shareSummary({
+    total: valueText(s, total, f),
+    count: f.number(pts.length),
+    n: pts.length,
+    noun,
+    largest: nameOf(top),
+    largestShare: percentText(top.y as number, total, f),
+    largestValue: valueText(s, top.y, f, top.index),
+    smallest: three ? nameOf(small) : undefined,
+    smallestShare: three ? percentText(small.y as number, total, f) : undefined,
+  });
 }
 
 /** Pearson correlation of paired values (NaN with fewer than 3 pairs or no spread). */
@@ -158,10 +178,11 @@ export function correlation(xs: number[], ys: number[]): number {
 
 /** "strong positive correlation (r = 0.84)". */
 export function correlationText(r: number, f: Formatter): string {
-  if (!Number.isFinite(r)) return 'no correlation';
+  const m = currentMessages();
+  if (!Number.isFinite(r)) return m.correlation({ strength: 'none', sign: '', r: '' });
   const a = Math.abs(r);
-  const strength = a > 0.7 ? 'strong' : a > 0.4 ? 'moderate' : a > 0.2 ? 'weak' : 'no clear';
-  return `${strength}${a > 0.2 ? (r > 0 ? ' positive' : ' negative') : ''} correlation (r = ${f.number(r, '.2f')})`;
+  const strength = a > 0.7 ? 'strong' : a > 0.4 ? 'moderate' : a > 0.2 ? 'weak' : 'none';
+  return m.correlation({ strength, sign: a > 0.2 ? (r > 0 ? 'positive' : 'negative') : '', r: f.number(r, '.2f') });
 }
 
 /**
@@ -190,8 +211,15 @@ export function hierarchyItemText(s: ResolvedSeries, p: SeriesPoint, f: Formatte
   const parentKey = parts.slice(0, -1).join(' / ');
   const parent = parentKey ? s.points.find((q) => q.key === parentKey) : undefined;
   const children = s.points.filter((q) => q.key.startsWith(`${path} / `) && !q.key.slice(path.length + 3).includes(' / ')).length;
-  const share = parent && parent.y ? `, ${percentText(p.y ?? 0, parent.y, f)} of ${parts[parts.length - 2]}` : '';
-  return `${path}: ${valueText(s, p.y, f, p.index)}, ${percentText(p.y ?? 0, total, f)} of total${share}${children ? `, group of ${plural(children, 'item')}` : ''}`;
+  const withParent = !!(parent && parent.y);
+  return currentMessages().hierarchyItem({
+    path,
+    value: valueText(s, p.y, f, p.index),
+    share: percentText(p.y ?? 0, total, f),
+    parent: withParent ? parts[parts.length - 2] : undefined,
+    parentShare: withParent ? percentText(p.y ?? 0, parent!.y!, f) : undefined,
+    children,
+  });
 }
 
 /** Total, top-level groups and the largest one. */
@@ -204,8 +232,9 @@ export function hierarchySummary(s: ResolvedSeries, f: Formatter): string {
     if (cut >= 0) parents.add(q.key.slice(0, cut));
   }
   const leaves = s.points.filter((p) => !parents.has(p.key));
-  if (!top.length) return 'No items.';
+  const m = currentMessages();
+  if (!top.length) return m.hierarchyEmpty;
   const total = hierarchyTotal(s);
   const big = top.reduce((a, p) => ((p.y ?? 0) > (a.y ?? 0) ? p : a));
-  return `Total ${valueText(s, total, f)} in ${plural(top.length, 'group')} and ${plural(leaves.length, 'item')}. Largest group: ${big.label ?? big.key}, ${percentText(big.y ?? 0, total, f)}.`;
+  return m.hierarchySummary({ total: valueText(s, total, f), groups: top.length, items: leaves.length, largest: big.label ?? big.key, largestShare: percentText(big.y ?? 0, total, f) });
 }

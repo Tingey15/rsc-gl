@@ -40,7 +40,7 @@ export const ToolbarPage = chartPage(
   'Toolbar, actions & data export',
   'A toolbar with zoom, image, vector and data downloads, print and full screen, plus an action bar for the selected mark.',
   [
-    { title: 'ToolbarExportDemo.tsx', code: ToolbarExportSrc, C: ToolbarExportDemo, text: 'Wheel or drag to zoom, or use the toolbar. CSV, TSV and JSON come from chart.exportData(format); chart.exportXlsx() builds an .xlsx spreadsheet.' },
+    { title: 'ToolbarExportDemo.tsx', code: ToolbarExportSrc, C: ToolbarExportDemo, text: 'Ctrl / ⌘ + wheel (or click, then wheel) or drag to zoom, or use the toolbar. CSV, TSV and JSON come from chart.exportData(format); chart.exportXlsx() builds an .xlsx spreadsheet.' },
     { title: 'ActionBarDemo.tsx', code: ActionBarSrc, C: ActionBarDemo },
   ],
   [

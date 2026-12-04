@@ -1,15 +1,28 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { D3_UNSUPPORTED_TITLE, injectStyles, isD3Backend, WorkerChart as EngineWorkerChart, type ChartOptions } from '@rsc-gl/core';
 import { useEngineOptions } from './context';
+import { optionsEqual } from './equal';
 import type { ChartSize } from './GLChart';
 
 export interface WorkerChartProps {
-  /** Creates the worker (called once per mount), e.g. `() => new Worker(new URL('./chart.worker.ts', import.meta.url), { type: 'module' })`. */
+  /**
+   * Creates the worker (called once per mount), e.g. `() => new Worker(new URL('./chart.worker.ts', import.meta.url), { type: 'module' })`.
+   * Read at mount only: changing it later has no effect (remount with a `key` to switch workers).
+   */
   worker: () => Worker;
-  /** Structured-cloneable options (functions are dropped). */
+  /**
+   * Structured-cloneable options (functions are dropped). Compared structurally on each render, so a
+   * fresh but equal object is not posted to the worker again (large arrays compare by reference).
+   */
   options: ChartOptions;
   width?: ChartSize;
   height?: ChartSize;
+  /**
+   * Transfer typed arrays in the options to the worker instead of copying them (faster for large data).
+   * Transferred arrays are emptied on the page, so pass fresh arrays with each options change. Read at mount only.
+   */
+  transferArrays?: boolean;
+  /** Preferred GPU backend. Read at mount only, like `worker`. */
   prefer?: 'webgpu' | 'webgl2';
   className?: string;
   style?: CSSProperties;
@@ -27,6 +40,8 @@ export function WorkerChart(props: WorkerChartProps) {
   const chart = useRef<EngineWorkerChart | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  /** Options the worker chart has (it is created with the latest ones; later ones go over only when they differ). */
+  const applied = useRef(props.options);
   // Worker rendering draws on an OffscreenCanvas with a GPU; the D3 renderers need the page's DOM.
   const preferred = useEngineOptions().prefer;
   const d3 = isD3Backend(preferred);
@@ -39,10 +54,12 @@ export function WorkerChart(props: WorkerChartProps) {
     const worker = latest.current.worker();
     const c = new EngineWorkerChart(host.current, worker, latest.current.options, {
       prefer: latest.current.prefer,
+      transferArrays: latest.current.transferArrays,
       onReady: (b) => latest.current.onReady?.(b),
       onFrameStats: (s) => latest.current.onFrameStats?.(s),
     });
     chart.current = c;
+    applied.current = latest.current.options;
     latest.current.onChart?.(c);
     return () => {
       c.destroy();
@@ -51,12 +68,9 @@ export function WorkerChart(props: WorkerChartProps) {
     };
   }, [d3]);
 
-  const first = useRef(true);
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    if (optionsEqual(applied.current, props.options)) return;
+    applied.current = props.options;
     chart.current?.setOptions(props.options);
   }, [props.options]);
 

@@ -394,7 +394,9 @@ export function WhyGpuPage() {
           the number of charts grows.
         </li>
         <li>
-          <b>Compute shaders.</b> Data reduction (min-max decimation of millions of samples, binning) runs on the GPU and returns only what is drawn. See{' '}
+          <b>Compute shaders.</b> WebGPU can reduce millions of samples on the GPU and read back only the points to draw: <code>gpuMinMaxIndices</code> runs
+          min-max decimation in a compute shader, and the showcase density map bins two million points the same way. Charts do not call these for you yet:
+          series sampling (<code>sampling: 'lttb' | 'minmax' | 'm4'</code>) runs on the CPU, or in a worker with <code>decimateInWorker</code>. See{' '}
           <a href={withBase('/features/gpu-compute')}>GPU compute</a>.
         </li>
         <li>

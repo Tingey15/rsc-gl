@@ -2,19 +2,46 @@ import type { SvgNode } from '../svg/nodes';
 import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { RectMark, type RectAttrs } from '../marks/rect-mark';
-import { contrastText, resolveColor, withAlpha, type RGBA } from '../theme/colors';
+import { patternFill } from '../marks/pattern';
+import { contrastText, resolveColor, withAlpha } from '../theme/colors';
 import type { BarSeriesOptions, TooltipItem } from '../types';
 import type { DomainValue } from '../scales/scales';
 import { normalizeGroups, stackSeries, toResolvedSeries, uniqueValues } from './normalize';
-import type { HitResult, LayoutContext, ResolvedSeries, SeriesDefinition, SeriesRenderer } from './types';
+import type { HitResult, LayoutContext, ResolvedSeries, SeriesDefinition, SeriesPoint, SeriesRenderer } from './types';
 import { formatSeriesValue } from './format-value';
 import { minOf, maxOf } from '../data/extent';
 import { changeText, seriesSummary, summarizeEach, valueText, xText } from '../a11y/describe';
+import { currentMessages } from '../i18n/messages';
 import { indexBy } from './lookup';
+import { describeError, errorStyle, formatWithError, pushErrorBar, stackedBounds, valueErrorInput } from './error-bars';
 
 type BarSeries = ResolvedSeries<BarSeriesOptions>;
 
 const isHorizontal = (s: BarSeries) => s.options.layout === 'horizontal';
+
+/** Position of each value's first occurrence. */
+function firstIndexMap(values: readonly string[]): Map<string, number> {
+  const m = new Map<string, number>();
+  values.forEach((v, i) => {
+    if (!m.has(v)) m.set(v, i);
+  });
+  return m;
+}
+
+/** First point per x value (as text), built once per points array (series are re-normalized when data changes). */
+const byX = new WeakMap<readonly SeriesPoint[], Map<string, SeriesPoint>>();
+function pointsByX(points: readonly SeriesPoint[]): Map<string, SeriesPoint> {
+  let m = byX.get(points);
+  if (!m) {
+    m = new Map();
+    for (const p of points) {
+      const k = String(p.x);
+      if (!m.has(k)) m.set(k, p);
+    }
+    byX.set(points, m);
+  }
+  return m;
+}
 
 interface BarGeom {
   key: string;
@@ -25,19 +52,28 @@ interface BarGeom {
   datum?: Record<string, unknown>;
 }
 
+/** The stack offset bars use (the first one set wins, as in `process`). */
+const barOffset = (series: BarSeries[]) => series.find((s) => s.options.stackOffset)?.options.stackOffset ?? 'diverging';
+
 class BarRenderer implements SeriesRenderer {
   private mark: RectMark;
+  /** Error bar whiskers and caps, drawn over the bars. */
+  private errors: RectMark;
   private geoms: BarGeom[] = [];
   private series: BarSeries[] = [];
 
   constructor(device: GpuDevice) {
     this.mark = new RectMark(device);
+    this.errors = new RectMark(device);
   }
 
   layout(all: ResolvedSeries[], ctx: LayoutContext): void {
     const series = (all as BarSeries[]).filter((s) => !s.hidden);
     this.series = series;
     const items: MarkItem<RectAttrs>[] = [];
+    const errorItems: MarkItem<RectAttrs>[] = [];
+    // Shares (expand) are not in data units: their intervals are not drawn.
+    const shares = barOffset(series) === 'expand';
     const geoms: BarGeom[] = [];
 
     // Group by category axis so independent axes lay out independently.
@@ -58,8 +94,11 @@ class BarRenderer implements SeriesRenderer {
       // Slots: one per stack id (or per unstacked series).
       const slots = uniqueValues(group.map((s) => s.stack ?? `__${s.id}`)) as string[];
       // Stagger by category so every segment of a stack (and each dodge group) moves together.
+      // Category and slot positions by map lookup (a scan per bar was O(categories) each).
       const cats = cat.domain().map(String);
-      const catDelay = (x: unknown) => (cats.length > 1 ? Math.max(0, cats.indexOf(String(x))) / (cats.length - 1) : 0);
+      const catIndex = firstIndexMap(cats);
+      const catDelay = (x: unknown) => (cats.length > 1 ? (catIndex.get(String(x)) ?? 0) / (cats.length - 1) : 0);
+      const slotIndex = firstIndexMap(slots);
       const n = slots.length;
       const gapRatio = catAxis.options.barGapRatio ?? 0.1;
       const band = cat.bandwidth() || Math.max(2, Math.abs(cat.step() || 20) * 0.8);
@@ -85,10 +124,12 @@ class BarRenderer implements SeriesRenderer {
         const floor = valAxis.scaleType === 'log' ? minOf(val.domain().map(Number)) : 0;
         const zero = val.map(clampDomain(val.domain(), floor));
         const y0Of = (y0: number | null | undefined) => (valAxis.scaleType === 'log' ? Math.max(y0 ?? floor, floor) : (y0 ?? 0));
-        const slot = slots.indexOf(s.stack ?? `__${s.id}`);
+        const slot = slotIndex.get(s.stack ?? `__${s.id}`) ?? -1;
         const o = s.options;
         const radius = o.borderRadius ?? 4;
         const roundAll = o.roundCorners === 'all';
+        const errInput = shares && s.stack ? undefined : valueErrorInput(s);
+        const errStyle = errInput !== undefined ? errorStyle(o.errorBar, ctx.theme.textColor, ctx.scheme, Math.min(12, w * 0.4)) : null;
         for (const p of s.points) {
           if (p.y === null) continue;
           const c0 = cat.map(p.x);
@@ -107,14 +148,14 @@ class BarRenderer implements SeriesRenderer {
           const stackKey = `${s.stack ?? s.id}|${String(p.x)}`;
           const isOuter = (positive ? outerPos : outerNeg).get(stackKey) === s;
           const corners = roundAll ? 15 : !isOuter ? 0 : horizontal ? (positive ? 6 : 9) : positive ? 3 : 12;
-          const color: RGBA = withAlpha(p.color ?? s.color, o.opacity ?? 1);
+          const { fill: color, pattern } = patternFill(s, ctx.theme, withAlpha(p.color ?? s.color, o.opacity ?? 1), { index: p.index, datum: p.datum, value: p.y });
           // A border without its own color is drawn in the fill color: the bar grows by half the width on each side.
           const grow = !o.borderColor && o.borderWidth ? o.borderWidth / 2 : 0;
           const rect = horizontal ? { x: a - grow, y: pos - grow, width: len + 2 * grow, height: w + 2 * grow } : { x: pos - grow, y: a - grow, width: w + 2 * grow, height: len + 2 * grow };
           const base = horizontal
             ? { x: val.map(y0Of(p.y0)), y: pos, width: 0, height: w }
             : { x: pos, y: v0 === v1 ? zero : val.map(y0Of(p.y0)), width: w, height: 0 };
-          const value: RectAttrs = { ...rect, color, radius, corners };
+          const value: RectAttrs = { ...rect, color, radius, corners, pattern };
           items.push({
             key: `${s.id}|${p.key}`,
             seriesIndex: s.index,
@@ -125,6 +166,12 @@ class BarRenderer implements SeriesRenderer {
             exit: { ...value, ...base, color: [color[0], color[1], color[2], 0] },
           });
           geoms.push({ key: `${s.id}|${p.key}`, series: s, index: p.index, rect, value: p.y, datum: p.datum });
+          const eb = errStyle ? stackedBounds(errInput, p) : null;
+          if (eb && errStyle) {
+            const a = val.map(eb[0]);
+            const b = val.map(eb[1]);
+            pushErrorBar(errorItems, `${s.id}|${p.key}`, s.index, p.index, !horizontal, pos + w / 2, a, b, v1, errStyle, ctx.enterAnimation, catDelay(p.x));
+          }
         }
       }
     }
@@ -135,19 +182,22 @@ class BarRenderer implements SeriesRenderer {
       hoverGrow: 0,
     };
     this.mark.update(items, ctx.transition, ctx.now);
+    this.errors.update(errorItems, ctx.transition, ctx.now);
     this.geoms = geoms;
   }
 
   draw(pass: RenderPass, frame: FrameState): void {
     this.mark.draw(pass, frame);
+    if (this.errors.count) this.errors.draw(pass, frame);
   }
 
   toSvg(now: number): string {
-    return this.mark.toSvg(now);
+    return this.mark.toSvg(now) + this.errors.toSvg(now);
   }
 
   svgNodes(frame: FrameState): SvgNode[] {
-    return this.mark.svgNodes(frame.now, frame.highlight, !frame.exporting);
+    const out = this.mark.svgNodes(frame.now, frame.highlight, !frame.exporting);
+    return this.errors.count ? [...out, ...this.errors.svgNodes(frame.now, frame.highlight, !frame.exporting)] : out;
   }
 
   drawOverlay(g: CanvasRenderingContext2D, ctx: LayoutContext, now: number): void {
@@ -242,15 +292,16 @@ class BarRenderer implements SeriesRenderer {
   itemsAtIndex(_i: number, axisValue: DomainValue, ctx: LayoutContext): TooltipItem[] {
     const out: TooltipItem[] = [];
     for (const s of this.series) {
-      const p = s.points.find((pt) => String(pt.x) === String(axisValue));
-      if (!p || s.options.excludeFromInteraction) continue;
+      if (s.options.excludeFromInteraction) continue;
+      const p = pointsByX(s.points).get(String(axisValue));
+      if (!p) continue;
       out.push({
         seriesId: s.id,
         seriesLabel: s.label,
         dataIndex: p.index,
         color: s.colorCss,
         value: p.y,
-        formattedValue: formatSeriesValue(s, p.y, ctx.formatter, 'tooltip', p.index),
+        formattedValue: formatWithError(s, p, ctx.formatter, valueErrorInput(s)),
         datum: p.datum,
       });
     }
@@ -265,15 +316,17 @@ class BarRenderer implements SeriesRenderer {
   }
 
   isAnimating(now: number): boolean {
-    return this.mark.isAnimating(now);
+    return this.mark.isAnimating(now) || this.errors.isAnimating(now);
   }
 
   setDevice(device: GpuDevice): void {
     this.mark.setDevice(device);
+    this.errors.setDevice(device);
   }
 
   destroy(): void {
     this.mark.destroy();
+    this.errors.destroy();
   }
 }
 
@@ -299,6 +352,7 @@ export const barSeries: SeriesDefinition<BarSeriesOptions> = {
   },
   requirements(series) {
     const horizontal = series.some((s) => s.options.layout === 'horizontal');
+    const shares = barOffset(series.filter((s) => !s.hidden)) === 'expand';
     const cats: DomainValue[] = [];
     const vals: number[] = [0];
     for (const s of series) {
@@ -306,11 +360,15 @@ export const barSeries: SeriesDefinition<BarSeriesOptions> = {
         for (const p of s.points) cats.push(p.x);
         continue;
       }
+      // Intervals widen the value axis so the whiskers fit.
+      const errInput = shares && s.stack ? undefined : valueErrorInput(s);
       for (const p of s.points) {
         cats.push(p.x);
         if (p.y0 !== undefined) vals.push(p.y0);
         if (p.y1 !== undefined) vals.push(p.y1);
         else if (p.y !== null) vals.push(p.y);
+        const eb = errInput !== undefined ? stackedBounds(errInput, p) : null;
+        if (eb) vals.push(eb[0], eb[1]);
       }
     }
     const cat = { values: uniqueValues(cats), preferredType: 'band' as const, requiresBand: true };
@@ -318,11 +376,13 @@ export const barSeries: SeriesDefinition<BarSeriesOptions> = {
     return horizontal ? { x: val, y: cat } : { x: cat, y: val };
   },
   describeItem(s, p, f, ctx) {
-    const range = p.y0 !== undefined && p.y1 !== undefined && s.stack ? `, stacked from ${valueText(s, p.y0, f)} to ${valueText(s, p.y1, f)}` : '';
+    const m = currentMessages();
+    const range = p.y0 !== undefined && p.y1 !== undefined && s.stack ? `, ${m.stackedRange(valueText(s, p.y0, f), valueText(s, p.y1, f))}` : '';
     const prev = s.points[p.index - 1];
-    const change = prev && prev.index === p.index - 1 && prev.y !== null && p.y !== null ? `, ${changeText(s, prev.y, p.y, f)} from ${xText(s, prev.x, ctx)}` : '';
-    return `${s.label}, ${xText(s, p.x, ctx)}: ${valueText(s, p.y, f, p.index)}${range}${change}`;
+    const change = prev && prev.index === p.index - 1 && prev.y !== null && p.y !== null ? `, ${m.changeFrom(changeText(s, prev.y, p.y, f), xText(s, prev.x, ctx))}` : '';
+    return `${s.label}, ${xText(s, p.x, ctx)}: ${valueText(s, p.y, f, p.index)}${describeError(s, p, f, valueErrorInput(s))}${range}${change}`;
   },
+  formatValue: (s, p, f) => formatWithError(s, p, f, valueErrorInput(s)),
   summarize: (series, f, ctx) => summarizeEach(series, (s) => seriesSummary(s, f, ctx)),
   createRenderer: (device) => new BarRenderer(device),
 };

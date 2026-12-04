@@ -1,5 +1,7 @@
 import type { LegendEntry } from '../series/types';
 import type { LegendOptions } from '../types';
+import { applyDataStyles } from './styles';
+import { patternMarkup } from '../marks/pattern';
 
 export interface LegendCallbacks {
   onToggle(entry: LegendEntry): void;
@@ -8,13 +10,20 @@ export interface LegendCallbacks {
 
 function swatch(entry: LegendEntry, vertical = false): string {
   const c = entry.color;
+  const p = entry.pattern;
+  if (p && entry.shape !== 'line' && entry.shape !== 'gradient') {
+    // Patterned fill: the swatch carries its own <pattern> (ids follow the content, so repeats are harmless).
+    const size = entry.shape === 'circle' ? 10 : 12;
+    const shape = entry.shape === 'circle' ? `<circle cx="5" cy="5" r="5" fill="url(#${p.id})"/>` : `<rect width="12" height="12" rx="3" fill="url(#${p.id})"/>`;
+    return `<svg class="rgl-swatch rgl-swatch-pattern" width="${size}" height="${size}" aria-hidden="true"><defs>${patternMarkup(p)}</defs>${shape}</svg>`;
+  }
   switch (entry.shape) {
     case 'gradient': {
       const stops = (entry.gradient ?? [c]).join(', ');
       // Beside the plot, a color scale stands upright (max on top) so it takes little width.
       if (vertical)
-        return `<span class="rgl-swatch" style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;font-size:11px"><span style="opacity:.75">${escape(entry.max ?? '')}</span><span style="width:10px;height:110px;border-radius:5px;background:linear-gradient(0deg, ${stops})"></span><span style="opacity:.75">${escape(entry.min ?? '')}</span></span>`;
-      return `<span class="rgl-swatch" style="font-size:11px;opacity:.75">${escape(entry.min ?? '')}</span><span class="rgl-swatch" style="width:120px;height:10px;border-radius:5px;background:linear-gradient(90deg, ${stops})"></span><span class="rgl-swatch" style="font-size:11px;opacity:.75">${escape(entry.max ?? '')}</span>`;
+        return `<span class="rgl-swatch rgl-grad-v"><span class="rgl-grad-end">${escape(entry.max ?? '')}</span><span class="rgl-grad-bar" data-rgl-bg="${escape(`linear-gradient(0deg, ${stops})`)}"></span><span class="rgl-grad-end">${escape(entry.min ?? '')}</span></span>`;
+      return `<span class="rgl-swatch rgl-grad-end">${escape(entry.min ?? '')}</span><span class="rgl-swatch rgl-grad-bar" data-rgl-bg="${escape(`linear-gradient(90deg, ${stops})`)}"></span><span class="rgl-swatch rgl-grad-end">${escape(entry.max ?? '')}</span>`;
     }
     case 'line': {
       const dash = entry.dash && entry.dash.length ? `stroke-dasharray="${entry.dash.join(' ')}"` : '';
@@ -67,7 +76,7 @@ export class LegendView {
     this.hidden = hidden;
     const visible = entries.filter((e) => !options.hiddenEntries?.includes(e.id));
     const sig = JSON.stringify([
-      visible.map((e) => [e.id, e.label, e.color, e.shape, e.dash, e.gradient, e.min, e.max]),
+      visible.map((e) => [e.id, e.label, e.color, e.shape, e.dash, e.gradient, e.min, e.max, e.pattern?.id]),
       options.labels,
       options.title,
       options.toggleable,
@@ -103,28 +112,29 @@ export class LegendView {
     this.el.setAttribute('role', clickable ? 'group' : 'list');
     this.el.setAttribute('aria-label', options.title ?? 'Legend');
     const html: string[] = [];
-    const limit = (px: number | undefined) => (px ? ` style="max-width:${px}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:bottom"` : '');
+    const limit = (px: number | undefined) => (px ? ` data-limit data-rgl-maxw="${Number(px)}"` : '');
     if (options.title) html.push(`<div class="rgl-legend-title" title="${escape(options.title)}"${limit(options.titleLimit)}>${escape(options.title)}</div>`);
     this.entries.forEach((e, i) => {
       const label = options.labels?.[e.id] ?? e.label;
       const desc = options.descriptions?.[e.id];
       const isHidden = hidden.has(e.id);
       // Full text on hover when the label may be cut off, otherwise the description.
-      const tip = desc ?? (options.labelLimit ? label : undefined);
+      const tip = desc ?? options.labelTitles?.[e.id] ?? (options.labelLimit ? label : undefined);
       const attrs = clickable ? `type="button" ${toggleable ? `data-toggleable aria-pressed="${!isHidden}"` : ''}` : 'role="listitem"';
       html.push(
         `<${tag} class="rgl-legend-item" data-i="${i}" ${attrs} ${isHidden ? 'data-hidden' : ''} ${tip ? `title="${escape(tip)}"` : ''}>${swatch(e, vertical)}<span class="rgl-legend-label"${limit(options.labelLimit)}>${escape(label)}</span></${tag}>`,
       );
     });
     this.el.innerHTML = html.join('');
+    for (const el of this.el.querySelectorAll('[data-limit]')) el.classList.add('rgl-limit');
+    applyDataStyles(this.el);
     this.el.querySelectorAll<HTMLElement>('.rgl-legend-item').forEach((node) => {
       const entry = this.entries[Number(node.dataset.i)];
       if (clickable) node.addEventListener('click', () => this.callbacks.onToggle(entry));
-      if (options.highlight !== false) {
-        node.addEventListener('pointerenter', () => !this.hidden.has(entry.id) && this.callbacks.onHover(entry));
-        node.addEventListener('focus', () => !this.hidden.has(entry.id) && this.callbacks.onHover(entry));
-        node.addEventListener('blur', () => this.callbacks.onHover(null));
-      }
+      // Hover is always reported (onLegendHover); the chart highlights the series only when `highlight` is not false.
+      node.addEventListener('pointerenter', () => !this.hidden.has(entry.id) && this.callbacks.onHover(entry));
+      node.addEventListener('focus', () => !this.hidden.has(entry.id) && this.callbacks.onHover(entry));
+      node.addEventListener('blur', () => this.callbacks.onHover(null));
     });
     return true;
   }

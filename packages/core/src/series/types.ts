@@ -47,6 +47,11 @@ export interface ResolvedSeries<O extends BaseSeriesOptions = BaseSeriesOptions>
   dash?: number[];
   /** Index of the series options (`ChartOptions.series`) that produced this series. */
   markIndex?: number;
+  /**
+   * Typed-array columns of a `line` series (`LineSeriesOptions.columns`). Renderers read these
+   * directly; `points` is then built on first element access (its `length` is free).
+   */
+  columns?: { x: ArrayLike<number>; y: ArrayLike<number> };
 }
 
 export interface Rect {
@@ -116,6 +121,10 @@ export interface NormalizeContext {
   nextIndex(): number;
   /** Whether a series / legend entry id is hidden (pie slices use this). */
   isHidden(id: string): boolean;
+  /** The chart's device, for series that prepare data on the GPU (binning). Null before the device is ready. */
+  device?: GpuDevice | null;
+  /** Normalizes again and lays out: for work that finishes after normalize returned (a GPU binning job). */
+  relayout?: () => void;
 }
 
 export interface LegendEntry {
@@ -128,6 +137,8 @@ export interface LegendEntry {
   seriesIndex: number;
   /** Item index for item-level entries (pie slices). */
   dataIndex?: number;
+  /** Pattern fill the swatch shows (see `legendPatterns` in `marks/pattern.ts`). */
+  pattern?: import('../marks/pattern').SvgPattern;
   /** Continuous legends: CSS colors from min to max and their labels. */
   gradient?: string[];
   min?: string;

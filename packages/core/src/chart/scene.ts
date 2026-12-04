@@ -56,6 +56,8 @@ export function buildScene(input: SceneInput): Scene {
       all.push(s);
     }
   }
+  // `nextIndex` also numbers default ids: series indexes are the order in the full list (0, 1, 2...).
+  all.forEach((s, i) => (s.index = i));
   const byType = new Map<string, ResolvedSeries[]>();
   for (const s of all) {
     if (!byType.has(s.type)) byType.set(s.type, []);

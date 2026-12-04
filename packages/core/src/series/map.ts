@@ -18,6 +18,7 @@ import { GeomRenderer, type GeomHit, type GeomLine, type GeomOutput } from './ge
 import type { LayoutContext, LegendEntry, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { minOf, maxOf } from '../data/extent';
 import { plural, summarizeEach, valueText } from '../a11y/describe';
+import { currentMessages } from '../i18n/messages';
 
 const PROJECTIONS: Record<string, () => GeoProjection> = {
   equalEarth: geoEqualEarth,
@@ -178,15 +179,15 @@ export const mapSeries: SeriesDefinition<MapSeriesOptions> = {
   describeItem(s, p, f) {
     const ranked = s.points.filter((q) => q.y !== null).sort((a, b) => (b.y as number) - (a.y as number));
     const rank = p.y !== null ? ranked.indexOf(p) + 1 : 0;
-    return `${p.label ?? p.key}: ${p.y === null ? 'no data' : `${valueText(s, p.y, f, p.index)}, rank ${rank} of ${ranked.length}`}`;
+    return currentMessages().mapItem({ name: p.label ?? p.key, value: p.y === null ? undefined : valueText(s, p.y, f, p.index), rank: String(rank), count: String(ranked.length) });
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const pts = s.points.filter((q) => q.y !== null).sort((a, b) => (b.y as number) - (a.y as number));
-      if (!pts.length) return `${s.label}: no regions with data.`;
+      if (!pts.length) return currentMessages().mapEmpty(s.label);
       const hi = pts[0];
       const lo = pts[pts.length - 1];
-      return `${s.label}: ${plural(pts.length, 'region')} with data. Highest ${hi.label} (${valueText(s, hi.y, f)}), lowest ${lo.label} (${valueText(s, lo.y, f)}).`;
+      return currentMessages().mapSummary({ series: s.label, regions: plural(pts.length, 'region'), highest: String(hi.label), highestValue: valueText(s, hi.y, f), lowest: String(lo.label), lowestValue: valueText(s, lo.y, f) });
     }),
   createRenderer: (d) => new MapRenderer(d),
 };

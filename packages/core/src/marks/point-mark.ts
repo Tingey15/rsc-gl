@@ -77,8 +77,10 @@ void main() {
   float m = hlMatch(a_key);
   float radius = max(0.0, s.z * 0.5 + m * u.hover.x);
   float ext = radius + u.style.x + 1.5 / u.dpr;
-  vec2 p = s.xy + (a_quad * 2.0 - 1.0) * ext;
-  v_local = p - s.xy;
+  // The view transform moves the center; the symbol keeps its size in pixels.
+  vec2 center = viewPx(s.xy);
+  vec2 p = center + (a_quad * 2.0 - 1.0) * ext;
+  v_local = p - center;
   v_radius = radius;
   float fade = fadeFor(a_key) * u.opacity;
   v_color = vec4(c.rgb, c.a * fade);
@@ -157,8 +159,9 @@ fn vs_main(
   let m = hlMatch(key);
   let radius = max(0.0, s.z * 0.5 + m * u.hover.x);
   let ext = radius + u.style.x + 1.5 / u.dpr;
-  let p = s.xy + (quad * 2.0 - 1.0) * ext;
-  o.localPos = p - s.xy;
+  let center = viewPx(s.xy);
+  let p = center + (quad * 2.0 - 1.0) * ext;
+  o.localPos = p - center;
   o.radius = radius;
   let fade = fadeFor(key) * u.opacity;
   o.color = vec4f(c.rgb, c.a * fade);

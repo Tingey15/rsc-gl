@@ -194,6 +194,78 @@ export function stackSeries(series: ResolvedSeries[], offset: 'none' | 'divergin
   }
 }
 
+/**
+ * Stacks layers (series that share a stack) with a moving baseline, like a streamgraph. Layers are
+ * aligned by x value (in ascending order for numeric x, else first appearance); negative and missing
+ * values count as zero. Sets `y0` / `y1` of every point; `y` keeps the raw value.
+ * - 'expand': every x sums to 1 (0..1 shares);
+ * - 'silhouette': each stack is centred on zero;
+ * - 'wiggle': the baseline that minimizes the layers' weighted slope (Byron & Wattenberg), then
+ *   shifted so the stack's middle averages zero.
+ */
+export function stackLayers(group: ResolvedSeries[], offset: 'expand' | 'wiggle' | 'silhouette'): void {
+  const layers = group.filter((s) => !s.hidden);
+  const index = new Map<string, number>();
+  const xs: DomainValue[] = [];
+  for (const s of layers)
+    for (const p of s.points) {
+      const k = String(p.x);
+      if (!index.has(k)) {
+        index.set(k, xs.length);
+        xs.push(p.x);
+      }
+    }
+  if (xs.length && xs.every((x) => typeof x === 'number')) {
+    const order = xs.map((_, j) => j).sort((a, b) => (xs[a] as number) - (xs[b] as number));
+    order.forEach((j, rank) => index.set(String(xs[j]), rank));
+  }
+  const m = xs.length;
+  const n = layers.length;
+  // Values per layer and x (repeats of an x within a layer add up).
+  const v: Float64Array[] = layers.map((s) => {
+    const row = new Float64Array(m);
+    for (const p of s.points) row[index.get(String(p.x))!] += Math.max(0, p.y ?? 0) || 0;
+    return row;
+  });
+  const total = new Float64Array(m);
+  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) total[j] += v[i][j];
+  const base = new Float64Array(m);
+  let scale: ((j: number) => number) | null = null;
+  if (offset === 'expand') scale = (j) => (total[j] > 0 ? 1 / total[j] : 0);
+  else if (offset === 'silhouette') for (let j = 0; j < m; j++) base[j] = -total[j] / 2;
+  else {
+    let y = 0;
+    for (let j = 1; j < m; j++) {
+      let s1 = 0;
+      let s2 = 0;
+      for (let i = 0; i < n; i++) {
+        const now = v[i][j];
+        let s3 = (now - v[i][j - 1]) / 2;
+        for (let k = 0; k < i; k++) s3 += v[k][j] - v[k][j - 1];
+        s1 += now;
+        s2 += s3 * now;
+      }
+      if (s1) y -= s2 / s1;
+      base[j] = y;
+    }
+    // Centre the stream on zero.
+    let mid = 0;
+    for (let j = 0; j < m; j++) mid += base[j] + total[j] / 2;
+    mid = m ? mid / m : 0;
+    for (let j = 0; j < m; j++) base[j] -= mid;
+  }
+  const cum = new Float64Array(m);
+  for (const s of layers)
+    for (const p of s.points) {
+      const j = index.get(String(p.x))!;
+      const k = scale ? scale(j) : 1;
+      const value = (Math.max(0, p.y ?? 0) || 0) * k;
+      p.y0 = base[j] + cum[j];
+      p.y1 = p.y0 + value;
+      cum[j] += value;
+    }
+}
+
 /** Ordered unique values (first appearance order). */
 export function uniqueValues(values: Iterable<DomainValue>): DomainValue[] {
   const seen = new Set<string>();

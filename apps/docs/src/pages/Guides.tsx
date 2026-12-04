@@ -244,14 +244,25 @@ export function MigrationPage() {
           },
         ]}
       />
-      <H2>Codemod</H2>
+      <H2>Switching imports</H2>
       <p>
-        <code>@rsc-gl/codemod</code> rewrites imports from the legacy package (including pre-release sub-paths), removes renderer-specific props
-        such as <code>renderer</code>, <code>config</code> and the raw spec escape hatch from the legacy components only, and renames{' '}
-        <code>onVegaViewReady</code> to <code>onReady</code>. Props that changed meaning get a TODO note.
+        The components keep their legacy names, so most of a migration is changing the import path. Search your source for the legacy package
+        name (including any pre-release sub-paths) and replace it with <code>@rsc-gl/react</code>. Then work through the props below:
       </p>
-      <CodeBlock code={`npx rsc-gl-migrate src --from <legacy-package-name> --dry   # preview
-npx rsc-gl-migrate src --from <legacy-package-name>         # apply`} />
+      <ul>
+        <li>
+          Remove the renderer-specific props from <code>Chart</code>: <code>renderer</code>, <code>config</code>, <code>theme</code> (the
+          renderer config), <code>s2</code>, <code>debug</code> and the raw spec escape hatch. Style charts with <code>colorScheme</code> and{' '}
+          <code>colors</code> instead.
+        </li>
+        <li>
+          Rename <code>onVegaViewReady</code> to <code>onReady</code>. It receives the chart instance, not a renderer view.
+        </li>
+        <li>
+          Rename <code>ChartInspect</code> to <code>ChartTooltip</code> (an alias is exported, so this is optional).
+        </li>
+        <li>Check the "Not yet supported" rows in the table above.</li>
+      </ul>
       <H2>Side-by-side</H2>
       <CodeBlock
         code={`// Before and after look the same:

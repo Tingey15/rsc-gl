@@ -3,16 +3,23 @@ import type { RGBA } from '../theme/colors';
 /** Escapes text for XML. */
 export const xml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
 
-const n = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+/**
+ * Rounds a coordinate to 2 decimals. Non-finite input stays NaN rather than
+ * becoming 0 (which would draw at the top-left edge): callers skip such points.
+ */
+const n = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : Number.NaN);
+const finite = (...vs: number[]) => vs.every(Number.isFinite);
 
 /** Rectangle path with per-corner radii [tl, tr, br, bl]. */
 export function roundRectPath(x: number, y: number, w: number, h: number, r: [number, number, number, number]): string {
+  if (!finite(x, y, w, h)) return '';
   const [tl, tr, br, bl] = r.map((v) => Math.max(0, Math.min(v, w / 2, h / 2)));
   return `M${n(x + tl)},${n(y)}H${n(x + w - tr)}${tr ? `A${n(tr)},${n(tr)} 0 0 1 ${n(x + w)},${n(y + tr)}` : ''}V${n(y + h - br)}${br ? `A${n(br)},${n(br)} 0 0 1 ${n(x + w - br)},${n(y + h)}` : ''}H${n(x + bl)}${bl ? `A${n(bl)},${n(bl)} 0 0 1 ${n(x)},${n(y + h - bl)}` : ''}V${n(y + tl)}${tl ? `A${n(tl)},${n(tl)} 0 0 1 ${n(x + tl)},${n(y)}` : ''}Z`;
 }
 
 /** SVG path for a symbol of diameter `size` centered at (x, y). Shape ids match the GPU shader. */
 export function symbolPath(shape: number, x: number, y: number, size: number): string {
+  if (!finite(x, y, size)) return '';
   const r = size / 2;
   switch (shape) {
     case 1:
@@ -36,15 +43,29 @@ export function symbolPath(shape: number, x: number, y: number, size: number): s
   }
 }
 
-/** Path made of triangles (xy pairs, 3 vertices each). */
+/** Path made of triangles (xy pairs, 3 vertices each). Triangles with a non-finite vertex are skipped. */
 export function trianglesPath(tri: ArrayLike<number>): string {
   let d = '';
-  for (let i = 0; i < tri.length; i += 6) d += `M${n(tri[i])},${n(tri[i + 1])}L${n(tri[i + 2])},${n(tri[i + 3])}L${n(tri[i + 4])},${n(tri[i + 5])}Z`;
+  for (let i = 0; i + 5 < tri.length; i += 6) {
+    if (!finite(tri[i], tri[i + 1], tri[i + 2], tri[i + 3], tri[i + 4], tri[i + 5])) continue;
+    d += `M${n(tri[i])},${n(tri[i + 1])}L${n(tri[i + 2])},${n(tri[i + 3])}L${n(tri[i + 4])},${n(tri[i + 5])}Z`;
+  }
   return d;
 }
 
+/** Polyline path. A non-finite point is skipped and breaks the line (the next point starts a new subpath). */
 export function polyline(points: { x: number; y: number }[]): string {
-  return points.map((p, i) => `${i ? 'L' : 'M'}${n(p.x)},${n(p.y)}`).join('');
+  let d = '';
+  let pen = false;
+  for (const p of points) {
+    if (!finite(p.x, p.y)) {
+      pen = false;
+      continue;
+    }
+    d += `${pen ? 'L' : 'M'}${n(p.x)},${n(p.y)}`;
+    pen = true;
+  }
+  return d;
 }
 
 let gradientCounter = 0;

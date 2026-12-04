@@ -9,7 +9,7 @@ import type { Vec3 } from './math';
 /* ---------------------------------------------------------------- option types */
 
 export interface Common3D {
-  colorScheme?: 'light' | 'dark';
+  colorScheme?: 'light' | 'dark' | 'auto';
   colors?: string | string[];
   valueFormatter?: (v: number) => string;
 }

@@ -6,5 +6,6 @@
     "types": ["@webgpu/types"]
   },
   "include": ["src"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/__tests__"],
   "references": [{ "path": "../gpu" }, { "path": "../core" }, { "path": "../react" }]
 }

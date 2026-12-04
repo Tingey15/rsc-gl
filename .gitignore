@@ -7,6 +7,13 @@ coverage/
 
 # Internal planning notes (kept local)
 PLAN.md
+SHOWCASE_PLAN.md
+AUDIT.md
+FIX_PLAN.md
 
 # Local editor / assistant tooling
 .claude/
+
+# Browser test output
+test-results/
+playwright-report/

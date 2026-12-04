@@ -9,6 +9,10 @@ import StackedArea from '../demos/lines/StackedArea';
 import StackedAreaSrc from '../demos/lines/StackedArea.tsx?raw';
 import Band from '../demos/lines/Band';
 import BandSrc from '../demos/lines/Band.tsx?raw';
+import Streamgraph from '../demos/lines/Streamgraph';
+import StreamgraphSrc from '../demos/lines/Streamgraph.tsx?raw';
+import ErrorBarsDemo from '../demos/misc/ErrorBarsDemo';
+import ErrorBarsDemoSrc from '../demos/misc/ErrorBarsDemo.tsx?raw';
 import Clusters from '../demos/scatter/Clusters';
 import ClustersSrc from '../demos/scatter/Clusters.tsx?raw';
 import Bubbles from '../demos/scatter/Bubbles';
@@ -54,6 +58,18 @@ export function LinesPage() {
       </p>
       <Demo title="Forecast.tsx" code={ForecastSrc}>
         <Forecast />
+      </Demo>
+      <H2>Error bars and confidence bands</H2>
+      <p>
+        <code>errorY</code> (and <code>errorX</code> on scatter series and horizontal bars) adds an interval to every item: a number for the same
+        ± error everywhere, a field name for each row's ± error, an array with a ± error or <code>[low, high]</code> per item, or{' '}
+        <code>{"{ low: 'ciLow', high: 'ciHigh' }"}</code> for bounds stored in two fields. Bars, lines and scatter points draw whiskers with caps
+        (<code>errorBar</code> sets <code>capWidth</code>, <code>lineWidth</code>, <code>color</code> and <code>opacity</code>); lines can draw a
+        shaded band instead with <code>errorStyle: 'band'</code>. Tooltips read <em>20 ± 3</em> or <em>20 (15 – 26)</em>, screen readers hear
+        the interval, and the value axis widens so every whisker fits. Hidden series draw none.
+      </p>
+      <Demo title="ErrorBarsDemo.tsx" code={ErrorBarsDemoSrc}>
+        <ErrorBarsDemo />
       </Demo>
       <H2>Playground</H2>
       <Playground
@@ -120,6 +136,15 @@ export function AreasPage() {
       <Demo title="Band.tsx" code={BandSrc}>
         <Band />
       </Demo>
+      <H2>Streamgraphs</H2>
+      <p>
+        <code>stackOffset</code> moves the baseline of a stack: <code>'zero'</code> (default) stacks up from zero, <code>'expand'</code> shows
+        shares of each x, <code>'silhouette'</code> centres the stack on zero and <code>'wiggle'</code> keeps the layers as flat as possible (a
+        streamgraph). Tooltips and screen reader text keep each layer's own value.
+      </p>
+      <Demo title="Streamgraph.tsx" code={StreamgraphSrc}>
+        <Streamgraph />
+      </Demo>
     </Page>
   );
 }
@@ -142,7 +167,7 @@ export function ScatterPage() {
       <p>
         Pass interleaved coordinates in <code>positions</code> (a <code>Float32Array</code>). The engine writes straight into the GPU instance
         buffer and skips per-item objects. The D3 renderers draw at most 20,000 evenly spaced points per series from the same array, while hover and
-        tooltips still see every point. Scroll to zoom, drag to pan, and double-click to reset.
+        tooltips still see every point. Ctrl / ⌘ + scroll (or click, then scroll) to zoom, drag to pan, and double-click to reset.
       </p>
       <Demo title="MillionPoints.tsx" code={MillionPointsSrc}>
         <MillionPoints />

@@ -14,6 +14,8 @@ import { toNumber } from './normalize';
 import type { LayoutContext, LegendEntry, NormalizeContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { minOf, maxOf } from '../data/extent';
 import { hierarchyItemText, hierarchySummary, listText, percentText, plural, shownPoints, summarizeEach, valueText } from '../a11y/describe';
+import { focusNode, namesTo, PATH_SEP } from './hierarchy-focus';
+import { currentMessages } from '../i18n/messages';
 
 const rect = (x: number, y: number, width: number, height: number, color: RGBA, radius = 0): RectAttrs => ({ x, y, width, height, color, radius, corners: 15 });
 
@@ -139,21 +141,34 @@ export const funnelSeries: SeriesDefinition<FunnelSeriesOptions> = {
     const i = pts.indexOf(p);
     const first = pts[0]?.y ?? 0;
     const prev = i > 0 ? pts[i - 1] : undefined;
-    const stage = i >= 0 ? `stage ${i + 1}, ` : '';
-    const rel = i > 0 ? `, ${percentText(p.y ?? 0, first, f)} of ${pts[0].label}${i > 1 ? `, ${percentText(p.y ?? 0, prev?.y ?? 0, f)} of ${prev?.label}` : ''}` : '';
-    return `${p.label ?? String(p.x)}, ${stage}${valueText(s, p.y, f, p.index)}${rel}`;
+    const m = currentMessages();
+    return m.funnelItem({
+      name: p.label ?? String(p.x),
+      stage: i >= 0 ? String(i + 1) : undefined,
+      value: valueText(s, p.y, f, p.index),
+      ofFirst: i > 0 ? m.of(percentText(p.y ?? 0, first, f), String(pts[0].label)) : undefined,
+      ofPrevious: i > 1 ? m.of(percentText(p.y ?? 0, prev?.y ?? 0, f), String(prev?.label)) : undefined,
+    });
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const pts = s.points.filter((q) => !hiddenOf(q) && (q.y ?? 0) > 0);
-      if (!pts.length) return 'No stages.';
+      const m = currentMessages();
+      if (!pts.length) return m.funnelEmpty;
       const first = pts[0];
       const last = pts[pts.length - 1];
       // The step that keeps the smallest share of the stage before it.
       let drop = 1;
       for (let i = 2; i < pts.length; i++) if ((pts[i].y ?? 0) / (pts[i - 1].y || 1) < (pts[drop].y ?? 0) / (pts[drop - 1].y || 1)) drop = i;
-      const biggest = pts.length > 2 ? ` Biggest drop: ${pts[drop - 1].label} to ${pts[drop].label}, ${percentText(pts[drop].y ?? 0, pts[drop - 1].y ?? 0, f)} continue.` : '';
-      return `${plural(pts.length, 'stage')} from ${first.label} (${valueText(s, first.y, f)}) to ${last.label} (${valueText(s, last.y, f)}), ${percentText(last.y ?? 0, first.y ?? 0, f)} overall.${biggest}`;
+      return m.funnelSummary({
+        stages: plural(pts.length, 'stage'),
+        first: String(first.label),
+        firstValue: valueText(s, first.y, f),
+        last: String(last.label),
+        lastValue: valueText(s, last.y, f),
+        overall: percentText(last.y ?? 0, first.y ?? 0, f),
+        drop: pts.length > 2 ? { from: String(pts[drop - 1].label), to: String(pts[drop].label), share: percentText(pts[drop].y ?? 0, pts[drop - 1].y ?? 0, f) } : undefined,
+      });
     }),
   createRenderer: (d) => new FunnelRenderer(d),
 };
@@ -172,19 +187,25 @@ class TreemapRenderer extends GeomRenderer {
       const root = s.points[0]?.datum?.__root as HierarchyNode<TreemapNode> | undefined;
       if (!root) continue;
       const pl = ctx.plot;
+      const full = root.copy().sum((d) => (d.__hidden ? 0 : d.children?.length ? 0 : (d.value ?? 0)));
+      // Drilldown: the focused node's subtree fills the plot. Keys are full paths, so tiles morph between levels.
+      const focus = focusNode(full, o.focus);
+      const prefix = namesTo(focus);
+      const topOfFocus = prefix.length ? full.children?.find((c) => c.data.name === prefix[0]) : undefined;
       const laid = treemap<TreemapNode>()
         .tile(TILES[o.tile ?? 'squarify'])
         .size([pl.width, pl.height])
         .paddingInner(o.padding ?? 2)
         .paddingTop((n) => (n.depth === 1 && (n.children?.length ?? 0) > 0 && o.showLabels !== false ? 18 : 0))
-        .round(true)(root.copy().sum((d) => (d.__hidden ? 0 : (d.children?.length ? 0 : (d.value ?? 0)))));
+        .round(true)(focus.copy());
       const maxDepth = o.depth ?? Infinity;
       const leafIndex = new Map(s.points.map((p) => [p.key, p]));
       laid.each((n) => {
         if (n.depth === 0 || n.depth > maxDepth) return;
         const isLeaf = !n.children?.length || n.depth === maxDepth;
-        const path = n.ancestors().reverse().slice(1).map((a) => a.data.name).join(' / ');
-        const top = n.ancestors().find((a) => a.depth === 1) ?? n;
+        const names = [...prefix, ...namesTo(n)];
+        const path = names.join(PATH_SEP);
+        const top = topOfFocus ?? n.ancestors().find((a) => a.depth === 1) ?? n;
         const base = resolveColor(top.data.color ?? (leafIndex.get(top.data.name)?.color ? rgbaToCss(leafIndex.get(top.data.name)!.color!) : s.colorCss), ctx.scheme);
         const x = pl.x + n.x0;
         const y = pl.y + n.y0;
@@ -201,7 +222,7 @@ class TreemapRenderer extends GeomRenderer {
         }
         const p = leafIndex.get(path);
         if (!p) return;
-        const shade = 1 - (n.depth - 1) * 0.12;
+        const shade = 1 - (names.length - 1) * 0.12;
         const c: RGBA = [base[0] * shade, base[1] * shade, base[2] * shade, 0.95];
         const key = `${s.id}|${path}`;
         const value = rect(x, y, w, h, c, 3);
@@ -229,14 +250,28 @@ export const treemapSeries: SeriesDefinition<TreemapSeriesOptions> = {
     const points: SeriesPoint[] = [];
     const topColors = new Map<string, RGBA>();
     for (const c of root.children ?? []) topColors.set(c.data.name, resolveColor(c.data.color ?? ctx.nextColor(), ctx.scheme));
-    // Top-level groups first (legend), then every node path (tooltips).
-    for (const c of root.children ?? []) points.push({ key: c.data.name, index: points.length, x: c.data.name, y: c.value ?? 0, label: c.data.name, color: topColors.get(c.data.name), datum: { ...c.data, __id: c.data.name, __root: root, children: undefined } });
+    // Top-level groups first (legend), then every node path (tooltips). With a drilldown focus, only
+    // nodes inside it (keyboard stops and tooltips follow what is drawn); top-level groups stay for the legend.
+    const focus = focusNode(root, o.focus);
+    const inFocus = (n: HierarchyNode<TreemapNode>) => focus.depth === 0 || (n.depth > focus.depth && n.ancestors().includes(focus));
+    for (const c of root.children ?? [])
+      points.push({
+        key: c.data.name,
+        index: points.length,
+        x: c.data.name,
+        y: c.value ?? 0,
+        label: c.data.name,
+        color: topColors.get(c.data.name),
+        datum: { ...c.data, __id: c.data.name, __path: [c.data.name], __root: root, children: undefined },
+      });
     root.each((n) => {
       if (n.depth < 2 && n.children?.length) return;
       if (n.depth === 0) return;
-      const path = n.ancestors().reverse().slice(1).map((a) => a.data.name).join(' / ');
       if (n.depth === 1) return; // already added
-      points.push({ key: path, index: points.length, x: path, y: n.value ?? 0, label: path, datum: { ...n.data, __noLegend: true, children: undefined } });
+      if (!inFocus(n)) return;
+      const names = namesTo(n);
+      const path = names.join(PATH_SEP);
+      points.push({ key: path, index: points.length, x: path, y: n.value ?? 0, label: path, datum: { ...n.data, __noLegend: true, __path: names, children: undefined } });
     });
     // Leaves at depth 1 map to themselves.
     for (const p of points) if (!p.datum?.__noLegend) p.datum = { ...p.datum, __root: root };
@@ -346,13 +381,26 @@ export const sankeySeries: SeriesDefinition<SankeySeriesOptions> = {
   normalize(o, ctx) {
     const links = o.links ?? (rowsOf(o, ctx) as unknown as SankeySeriesOptions['links']) ?? [];
     const ids: string[] = [];
-    for (const l of links) for (const id of [l.source, l.target]) if (!ids.includes(id)) ids.push(id);
+    const seen = new Set<string>();
+    // A node carries the larger of its inflow and outflow, so sources and sinks keep their full total.
+    const inflow = new Map<string, number>();
+    const outflow = new Map<string, number>();
+    for (const l of links) {
+      for (const id of [l.source, l.target]) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          ids.push(id);
+        }
+      }
+      outflow.set(l.source, (outflow.get(l.source) ?? 0) + l.value);
+      inflow.set(l.target, (inflow.get(l.target) ?? 0) + l.value);
+    }
     const meta = new Map((o.nodes ?? []).map((n) => [n.id, n]));
     const points: SeriesPoint[] = ids.map((id, i) => ({
       key: id,
       index: i,
       x: id,
-      y: links.filter((l) => l.source === id || l.target === id).reduce((a, l) => a + l.value, 0) / 2,
+      y: Math.max(inflow.get(id) ?? 0, outflow.get(id) ?? 0),
       label: meta.get(id)?.label ?? id,
       color: resolveColor(meta.get(id)?.color ?? ctx.nextColor(), ctx.scheme),
       datum: { __kind: 'node', __id: id, __hidden: false, id },
@@ -367,15 +415,17 @@ export const sankeySeries: SeriesDefinition<SankeySeriesOptions> = {
   formatValue: (s, p, f) => `${p.label}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
   describeItem(s, p, f) {
     const nameOf = (id: unknown) => s.points.find((q) => q.datum?.__kind === 'node' && q.key === id)?.label ?? String(id);
-    if (p.datum?.__kind === 'link') return `From ${nameOf(p.datum.source)} to ${nameOf(p.datum.target)}, ${valueText(s, p.y, f, p.index)}`;
+    const m = currentMessages();
+    if (p.datum?.__kind === 'link') return m.flowItem(nameOf(p.datum.source), nameOf(p.datum.target), valueText(s, p.y, f, p.index));
     const links = s.points.filter((q) => q.datum?.__kind === 'link' && !hiddenOf(q));
     const into = links.filter((q) => q.datum!.target === p.key);
     const out = links.filter((q) => q.datum!.source === p.key);
     const sum = (l: SeriesPoint[]) => l.reduce((a, q) => a + (q.y ?? 0), 0);
-    const parts = [];
-    if (into.length) parts.push(`${valueText(s, sum(into), f)} in from ${listText(into.map((q) => nameOf(q.datum!.source)))}`);
-    if (out.length) parts.push(`${valueText(s, sum(out), f)} out to ${listText(out.map((q) => nameOf(q.datum!.target)))}`);
-    return `${p.label ?? p.key}: ${parts.join('; ') || 'no flows'}`;
+    return m.sankeyNode({
+      name: p.label ?? p.key,
+      into: into.length ? { value: valueText(s, sum(into), f), from: listText(into.map((q) => nameOf(q.datum!.source))) } : undefined,
+      out: out.length ? { value: valueText(s, sum(out), f), to: listText(out.map((q) => nameOf(q.datum!.target))) } : undefined,
+    });
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
@@ -384,7 +434,14 @@ export const sankeySeries: SeriesDefinition<SankeySeriesOptions> = {
       const top = links.reduce<SeriesPoint | null>((a, p) => (!a || (p.y ?? 0) > (a.y ?? 0) ? p : a), null);
       const sources = nodes.filter((n) => !links.some((l) => l.datum!.target === n.key) && links.some((l) => l.datum!.source === n.key));
       const sinks = nodes.filter((n) => !links.some((l) => l.datum!.source === n.key) && links.some((l) => l.datum!.target === n.key));
-      return `${plural(nodes.length, 'node')} and ${plural(links.length, 'flow')}, from ${listText(sources.map((n) => n.label ?? n.key))} to ${listText(sinks.map((n) => n.label ?? n.key))}.${top ? ` Largest flow: ${sankeySeries.describeItem!(s, top, f)}.` : ''}`;
+      const m = currentMessages();
+      return m.sankeySummary({
+        nodes: plural(nodes.length, 'node'),
+        flows: plural(links.length, 'flow'),
+        sources: listText(sources.map((n) => n.label ?? n.key)),
+        sinks: listText(sinks.map((n) => n.label ?? n.key)),
+        largest: top ? m.largestFlow(sankeySeries.describeItem!(s, top, f)) : undefined,
+      });
     }),
   createRenderer: (d) => new SankeyRenderer(d),
 };
@@ -663,15 +720,20 @@ export const vennSeries: SeriesDefinition<VennSeriesOptions> = {
     const sets = (p.datum?.sets as string[] | undefined) ?? [];
     if (p.datum?.__single) return `${p.label ?? p.key}: ${valueText(s, p.y, f, p.index)}`;
     const nameOf = (id: string) => s.points.find((q) => q.datum?.__single && q.key === id)?.label ?? id;
-    const both = listText(sets.map(nameOf));
-    return `${p.datum?.__label != null ? `${String(p.datum.__label)}, ` : ''}${sets.length > 2 ? 'all of ' : ''}${both}: ${valueText(s, p.y, f, p.index)}`;
+    return currentMessages().vennOverlap({ label: p.datum?.__label != null ? String(p.datum.__label) : undefined, all: sets.length > 2, sets: listText(sets.map(nameOf)), value: valueText(s, p.y, f, p.index) });
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const singles = shownPoints(s).filter((p) => p.datum?.__single);
       const overlaps = s.points.filter((p) => !p.datum?.__single);
       const big = singles.reduce<SeriesPoint | null>((a, p) => (!a || (p.y ?? 0) > (a.y ?? 0) ? p : a), null);
-      return `${plural(singles.length, 'set')} (${listText(singles.map((p) => p.label ?? p.key))}) and ${plural(overlaps.length, 'overlap')}.${big ? ` Largest set: ${big.label}, ${valueText(s, big.y, f)}.` : ''}`;
+      return currentMessages().vennSummary({
+        sets: plural(singles.length, 'set'),
+        names: listText(singles.map((p) => p.label ?? p.key)),
+        overlaps: plural(overlaps.length, 'overlap'),
+        largest: big ? String(big.label) : undefined,
+        largestValue: big ? valueText(s, big.y, f) : undefined,
+      });
     }),
   createRenderer: (d) => new VennRenderer(d),
 };
@@ -899,16 +961,22 @@ export const bulletSeries: SeriesDefinition<BulletSeriesOptions> = {
     const t = toNumber(p.datum?.[s.options.targetField ?? 'target']);
     const n = (v: number) => f.number(v, s.options.numberFormat);
     const v = p.y ?? 0;
-    const vs = t === null ? '' : v >= t ? `, meets target ${n(t)} (${n(v - t)} above)` : `, below target ${n(t)} by ${n(t - v)} (${percentText(v, t, f)} of target)`;
-    return `${p.label ?? String(p.x)}: ${n(v)}${vs}`;
+    return currentMessages().bulletItem({
+      name: p.label ?? String(p.x),
+      value: n(v),
+      target: t === null ? undefined : n(t),
+      meets: t !== null && v >= t,
+      difference: t === null ? undefined : n(Math.abs(v - t)),
+      share: t === null ? undefined : percentText(v, t, f),
+    });
   },
-  summarize: (series, f) =>
+  summarize: (series, _f) =>
     summarizeEach(series, (s) => {
       const tf = s.options.targetField ?? 'target';
       const withTarget = s.points.filter((p) => toNumber(p.datum?.[tf]) !== null);
       const met = withTarget.filter((p) => (p.y ?? 0) >= (toNumber(p.datum?.[tf]) ?? 0));
       const miss = withTarget.filter((p) => !met.includes(p));
-      return `${plural(s.points.length, 'measure')}${withTarget.length ? `; ${met.length} of ${withTarget.length} meet their target${miss.length ? ` (below: ${listText(miss.map((p) => p.label ?? String(p.x)))})` : ''}` : ''}.`;
+      return currentMessages().bulletSummary({ measures: plural(s.points.length, 'measure'), met: met.length, withTarget: withTarget.length, below: miss.length ? listText(miss.map((p) => p.label ?? String(p.x))) : undefined });
     }),
   createRenderer: (d) => new BulletRenderer(d),
 };

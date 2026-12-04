@@ -49,8 +49,12 @@ export interface Formatter {
    */
   number(value: number, fmt?: NumberFormat, options?: NumberFormatOptions): string;
   time(value: number | Date, specifier: string): string;
-  /** Default tick label for a time value at a granularity. Returns [primary, secondary]. */
-  timeTick(value: number | Date, granularity: TimeGranularity): [string, string];
+  /**
+   * Default tick label for a time value at a granularity. Returns [primary, secondary].
+   * `timeZone` (an IANA name; UTC axes pass 'UTC') labels the value in that zone
+   * instead of the local one.
+   */
+  timeTick(value: number | Date, granularity: TimeGranularity, timeZone?: string): [string, string];
   duration(seconds: number): string;
 }
 
@@ -244,13 +248,38 @@ function buildFormatter(opts: ResolvedLocale): Formatter {
     }
   };
 
-  const dateFmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(tCode, o);
-  const month = dateFmt({ month: 'short' });
-  const day = dateFmt({ day: 'numeric' });
-  const monthDay = dateFmt({ month: 'short', day: 'numeric' });
-  const hour = dateFmt({ hour: 'numeric' });
-  const minute = dateFmt({ hour: 'numeric', minute: '2-digit' });
-  const year = dateFmt({ year: 'numeric' });
+  // Tick label formatters per time zone ('' is the local zone).
+  const zoneFormats = new Map<string, ReturnType<typeof makeZoneFormats>>();
+  const makeZoneFormats = (timeZone: string | undefined) => {
+    const dateFmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(tCode, timeZone ? { ...o, timeZone } : o);
+    const monthNumber = timeZone && timeZone !== 'UTC' ? new Intl.DateTimeFormat('en-US', { month: 'numeric', timeZone }) : null;
+    return {
+      month: dateFmt({ month: 'short' }),
+      day: dateFmt({ day: 'numeric' }),
+      monthDay: dateFmt({ month: 'short', day: 'numeric' }),
+      hour: dateFmt({ hour: 'numeric' }),
+      minute: dateFmt({ hour: 'numeric', minute: '2-digit' }),
+      year: dateFmt({ year: 'numeric' }),
+      /** Zero-based month of `d` in the zone. */
+      monthIndex: (d: Date) => (!timeZone ? d.getMonth() : monthNumber ? Number(monthNumber.format(d)) - 1 : d.getUTCMonth()),
+      /** `:SS` seconds label (zone offsets are whole minutes, so only UTC needs its own getter). */
+      seconds: (d: Date) => (timeZone ? `:${String(d.getUTCSeconds()).padStart(2, '0')}` : tf(':%S')(d)),
+    };
+  };
+  const formatsFor = (timeZone: string | undefined) => {
+    const key = timeZone ?? '';
+    let z = zoneFormats.get(key);
+    if (!z) {
+      try {
+        z = makeZoneFormats(timeZone);
+      } catch {
+        // Unknown zone names fall back to local time.
+        z = zoneFormats.get('') ?? makeZoneFormats(undefined);
+      }
+      zoneFormats.set(key, z);
+    }
+    return z;
+  };
 
   const f: Formatter = {
     locale: tCode,
@@ -277,7 +306,7 @@ function buildFormatter(opts: ResolvedLocale): Formatter {
             // d3 currency specifiers, and (legacy) fixed-precision specifiers when both currency options are set.
             const fixed = /^\$?,?\.(\d+)f$/.exec(fmt);
             if (fmt.includes('$') || (fixed && options!.currencyCode && options!.currencyLocale)) {
-              if (/s$/.test(fmt)) return currencyText(value, options, true, precisionOf(fmt));
+              if (fmt.endsWith('s')) return currencyText(value, options, true, precisionOf(fmt));
               return currencyText(value, options, false, precisionOf(fmt));
             }
           }
@@ -297,25 +326,26 @@ function buildFormatter(opts: ResolvedLocale): Formatter {
     time(value, spec) {
       return tf(spec)(new Date(value));
     },
-    timeTick(value, granularity) {
+    timeTick(value, granularity, timeZone) {
       const d = new Date(value);
+      const z = formatsFor(timeZone);
       switch (granularity) {
         case 'second':
-          return [tf(':%S')(d), minute.format(d)];
+          return [z.seconds(d), z.minute.format(d)];
         case 'minute':
-          return [minute.format(d), monthDay.format(d)];
+          return [z.minute.format(d), z.monthDay.format(d)];
         case 'hour':
-          return [hour.format(d), monthDay.format(d)];
+          return [z.hour.format(d), z.monthDay.format(d)];
         case 'day':
         case 'week':
-          return [day.format(d), month.format(d)];
+          return [z.day.format(d), z.month.format(d)];
         case 'month':
-          return [month.format(d), year.format(d)];
+          return [z.month.format(d), z.year.format(d)];
         case 'quarter':
-          return [`Q${Math.floor(d.getMonth() / 3) + 1}`, year.format(d)];
+          return [`Q${Math.floor(z.monthIndex(d) / 3) + 1}`, z.year.format(d)];
         case 'year':
         default:
-          return [year.format(d), ''];
+          return [z.year.format(d), ''];
       }
     },
     duration(seconds) {
@@ -355,8 +385,12 @@ export function currencyFor(code?: string | null): string {
 }
 
 /** Chooses a sensible granularity for a time span (ms) and tick count. */
-export function inferGranularity(spanMs: number, ticks: number): TimeGranularity {
-  const per = spanMs / Math.max(1, ticks);
+/**
+ * The label granularity for time ticks. With `stepMs` (the typical gap between ticks) the labels follow the
+ * tick step, so the same hourly ticks read "11 PM" however many fit; otherwise the span is split by the count.
+ */
+export function inferGranularity(spanMs: number, ticks: number, stepMs?: number): TimeGranularity {
+  const per = stepMs && stepMs > 0 ? stepMs : spanMs / Math.max(1, ticks);
   const H = 3600e3;
   if (per < 60e3) return 'second';
   if (per < H) return 'minute';

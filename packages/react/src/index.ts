@@ -1,5 +1,8 @@
 // Engine configuration & low-level host.
 export { ChartsEngineProvider, DEFAULT_BACKENDS, useChartInstance, useEngineOptions, type ChartsEngineProviderProps } from './context';
+// Linked charts: shared hover, zoom and brush selections; and the system color scheme.
+export { ChartGroup, useChartGroup, useColorScheme, type ChartGroupProps } from './group';
+export { getSyncGroup, type LinkedSelection, type LinkedSelectionEntry, type SyncGroup, type ChartMessages, DEFAULT_MESSAGES } from '@rsc-gl/core';
 export { GLChart, type ChartHandle, type GLChartProps, type ChartSize, type ChartSlots, type ChartSlotProps, type LegendSlotProps } from './GLChart';
 export { useChartLayout, useDrawingArea, useXScale, useYScale, useSeries, useLegend, useMarquee, ChartsSvgLayer } from './hooks';
 export { Trellis, type TrellisProps } from './props/trellis';
@@ -20,6 +23,9 @@ export {
 export {
   exportSvg,
   exportPng,
+  exportPdf,
+  svgToPdf,
+  svgToPdfCompressed,
   collectExportNodes,
   downloadBlob,
   printSvg,
@@ -80,7 +86,34 @@ export {
   RadialLineChart,
   WaffleChart,
   type HistogramChartProps,
+  type DrilldownProp,
 } from './props/more-charts';
+export {
+  ViolinChart,
+  ForceGraphChart,
+  HexbinChart,
+  ContourChart,
+  CalendarChart,
+  ParallelCoordinatesChart,
+  MarimekkoChart,
+  LollipopChart,
+  DumbbellChart,
+  SlopeChart,
+  RidgelineChart,
+  type StatChartProps,
+} from './props/stat-charts';
+export type {
+  ViolinSeriesOptions,
+  HexbinSeriesOptions,
+  ContourSeriesOptions,
+  CalendarSeriesOptions,
+  ParallelSeriesOptions,
+  MarimekkoSeriesOptions,
+  LollipopSeriesOptions,
+  DumbbellSeriesOptions,
+  SlopeSeriesOptions,
+  RidgelineSeriesOptions,
+} from '@rsc-gl/core';
 export { autoPlugins } from './GLChart';
 export {
   zoomPlugin,
@@ -89,6 +122,9 @@ export {
   annotationsPlugin,
   referenceLinesPlugin,
   toolbarPlugin,
+  drilldownPlugin,
+  type DrilldownOptions,
+  type DrilldownPlugin,
   type ToolbarOptions,
   type ToolbarItem,
   type ChartPlugin,
@@ -225,5 +261,9 @@ export type {
   WaffleLayout,
   WaffleEnter,
   WaffleOrigin,
+  ForceSeriesOptions,
+  ForceNode,
+  ForceLink,
+  ForceLayoutInfo,
   DataExportFormat,
 } from '@rsc-gl/core';

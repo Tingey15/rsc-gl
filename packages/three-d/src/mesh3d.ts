@@ -1,7 +1,8 @@
 import type { GpuBuffer, GpuDevice, GpuPipeline, GpuUniforms, RenderPass, UniformField } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, EASING_ID, GLSL_LIB, WGSL_LIB, packColor, type TransitionOptions } from '@rsc-gl/core';
-import type { Frame3D } from './marks3d';
+import { PICK_GLSL, PICK_WGSL, type Frame3D } from './marks3d';
+import { PickIds } from './pick-ids';
 
 const UNIFORMS: UniformField[] = [...COMMON_UNIFORMS, { name: 'viewProj', type: 'mat4' }, { name: 'light', type: 'vec4' }, { name: 'fadeColor', type: 'vec4' }];
 
@@ -25,7 +26,7 @@ export interface MeshPart {
   inert?: boolean;
 }
 
-const STRIDE = 14; // fromPos3, toPos3, normal3, colorFrom, colorTo, key2, delay
+const STRIDE = 15; // fromPos3, toPos3, normal3, colorFrom, colorTo, key2, delay, pick id
 
 const GLSL_VS = /* glsl */ `
 ${UNIFORMS_TOKEN}
@@ -37,9 +38,10 @@ layout(location = 3) in vec4 a_colorFrom;
 layout(location = 4) in vec4 a_colorTo;
 layout(location = 5) in vec2 a_key;
 layout(location = 6) in float a_delay;
+layout(location = 7) in float a_pick;
 out vec3 v_normal;
 out vec4 v_color;
-flat out vec2 v_key;
+flat out float v_pick;
 void main() {
   float t = localT(a_delay);
   vec3 world = mix(a_from, a_to, t);
@@ -48,22 +50,23 @@ void main() {
   float fade = fadeFor(a_key);
   v_color = vec4(mix(u.fadeColor.rgb, c.rgb, fade) + m * 0.1, c.a);
   v_normal = a_normal;
-  v_key = a_key;
+  v_pick = a_pick;
   gl_Position = u.viewProj * vec4(world, 1.0);
 }
 `;
 
 const GLSL_FS = /* glsl */ `
 ${UNIFORMS_TOKEN}
+${PICK_GLSL}
 in vec3 v_normal;
 in vec4 v_color;
-flat in vec2 v_key;
+flat in float v_pick;
 out vec4 outColor;
 void main() {
   if (u.anim.w > 0.5) {
-    if (v_key.x < 0.0) discard;
-    float id = v_key.x * 65536.0 + v_key.y + 1.0;
-    outColor = vec4(mod(id, 256.0) / 255.0, mod(floor(id / 256.0), 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+    // Decoration (and parts without an id) neither picks nor hides what is behind it.
+    if (v_pick < 0.5) discard;
+    outColor = pickColor(v_pick);
     return;
   }
   vec3 L = normalize(u.light.xyz);
@@ -77,11 +80,12 @@ void main() {
 const WGSL = /* wgsl */ `
 ${UNIFORMS_TOKEN}
 ${WGSL_LIB}
+${PICK_WGSL}
 struct VsOut {
   @builtin(position) position: vec4f,
   @location(0) normal: vec3f,
   @location(1) color: vec4f,
-  @location(2) @interpolate(flat) key: vec2f,
+  @location(2) @interpolate(flat) pick: f32,
 };
 @vertex
 fn vs_main(
@@ -92,6 +96,7 @@ fn vs_main(
   @location(4) colorTo: vec4f,
   @location(5) key: vec2f,
   @location(6) delay: f32,
+  @location(7) pick: f32,
 ) -> VsOut {
   var o: VsOut;
   let t = localT(delay);
@@ -101,7 +106,7 @@ fn vs_main(
   let fade = fadeFor(key);
   o.color = vec4f(mix(u.fadeColor.rgb, c.rgb, fade) + vec3f(m * 0.1), c.a);
   o.normal = normal;
-  o.key = key;
+  o.pick = pick;
   var p = u.viewProj * vec4f(world, 1.0);
   p.z = (p.z + p.w) * 0.5;
   o.position = p;
@@ -110,9 +115,8 @@ fn vs_main(
 @fragment
 fn fs_main(vin: VsOut) -> @location(0) vec4f {
   if (u.anim.w > 0.5) {
-    if (vin.key.x < 0.0) { discard; }
-    let id = vin.key.x * 65536.0 + vin.key.y + 1.0;
-    return vec4f((id % 256.0) / 255.0, (floor(id / 256.0) % 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+    if (vin.pick < 0.5) { discard; }
+    return pickColor(vin.pick);
   }
   let L = normalize(u.light.xyz);
   let diff = abs(dot(normalize(vin.normal), L));
@@ -159,6 +163,8 @@ export class MeshMark3D {
   private start = 0;
   private transition: TransitionOptions = { duration: 0, easing: 'linear', stagger: 0 };
   opacity = 1;
+  /** Ids the pick pass writes; the chart shares one table across its marks. */
+  pickIds = new PickIds();
 
   constructor(private device: GpuDevice) {}
 
@@ -234,6 +240,7 @@ export class MeshMark3D {
       const n = p.positions.length / 3;
       const toColors = p.vertexColors;
       const packed = packColor(p.color);
+      const pick = p.inert ? 0 : this.pickIds.encode(p.seriesIndex, p.dataIndex);
       for (let v = 0; v < n; v++, o += STRIDE) {
         data[o] = l.from[v * 3];
         data[o + 1] = l.from[v * 3 + 1];
@@ -249,6 +256,7 @@ export class MeshMark3D {
         data[o + 11] = p.inert ? -1 : p.seriesIndex;
         data[o + 12] = p.dataIndex;
         data[o + 13] = p.delay ?? 0;
+        data[o + 14] = pick;
       }
     }
     if (!this.vbo || this.vbo.byteLength < data.byteLength) {
@@ -283,6 +291,7 @@ export class MeshMark3D {
             { name: 'a_colorTo', location: 4, format: 'unorm8x4' as const, offset: 40 },
             { name: 'a_key', location: 5, format: 'float32x2' as const, offset: 44 },
             { name: 'a_delay', location: 6, format: 'float32' as const, offset: 52 },
+            { name: 'a_pick', location: 7, format: 'float32' as const, offset: 56 },
           ],
         },
       ],

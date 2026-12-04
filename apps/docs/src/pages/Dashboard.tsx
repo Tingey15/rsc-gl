@@ -4,7 +4,7 @@ import ExportMenuSrc from '../demos/dashboard/ExportMenu.tsx?raw';
 import { CodeBlock } from '../components/highlight';
 import { Callout, Demo, H2, Page } from '../components/docs';
 
-const EXPORT_API = `import { collectExportNodes, exportSvg, exportPng, printSvg, downloadBlob } from '@rsc-gl/react';
+const EXPORT_API = `import { collectExportNodes, exportSvg, exportPng, exportPdf, printSvg, downloadBlob } from '@rsc-gl/react';
 import { Chart3D } from '@rsc-gl/3d';
 
 // Every 2D chart inside the root, plus elements marked data-export="text" | "box" | "chart".
@@ -19,7 +19,11 @@ downloadBlob(doc.svg, 'dashboard.svg'); // doc.vector / doc.raster list how each
 const png = await exportPng(nodes, { root, fonts, scale: 4 });
 downloadBlob(png.blob, 'dashboard@4x.png'); // png.width × png.height pixels
 
-// Print / PDF: vector pages through the browser's print dialog. Page breaks fall between
+// PDF: vector A4 pages written directly (no dialog, also works in Node). Text uses Helvetica.
+const pdf = await exportPdf(nodes, { root, title: 'Sales overview', paper: 'a4' });
+downloadBlob(pdf.blob, 'dashboard.pdf'); // pdf.pages pages
+
+// Print: vector pages through the browser's print dialog. Page breaks fall between
 // charts, cards and lines of text, so no chart is cut in half.
 printSvg(doc, 'Sales overview');
 
@@ -30,7 +34,7 @@ export function DashboardPage() {
   return (
     <Page
       title="Demo dashboard"
-      lede="Fifteen charts and four KPI tiles on one page, all drawn by one shared GPU device (or, with a D3 renderer, as SVG or on 2D canvases). The filters re-aggregate every chart with animated updates, Live streams a new period every 1.5 seconds, and Export produces a crisp vector SVG, a PNG at 2×, 3× or 4×, or print-ready PDF pages that never split a chart."
+      lede="Fifteen charts and four KPI tiles on one page, all drawn by one shared GPU device (or, with a D3 renderer, as SVG or on 2D canvases). The filters re-aggregate every chart with animated updates, Live streams a new period every 1.5 seconds, and Export produces a crisp vector SVG, a PNG at 2×, 3× or 4×, or vector PDF pages (written directly, or through the print dialog) that never split a chart."
     >
       <Demo title="DashboardDemo.tsx" replayable={false} code={DashboardSrc}>
         <DashboardDemo />

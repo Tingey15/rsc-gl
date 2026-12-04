@@ -14,8 +14,14 @@ import Locales from '../demos/misc/Locales';
 import LocalesSrc from '../demos/misc/Locales.tsx?raw';
 import Palettes from '../demos/misc/Palettes';
 import PalettesSrc from '../demos/misc/Palettes.tsx?raw';
+import PatternsDemo from '../demos/misc/PatternsDemo';
+import PatternsDemoSrc from '../demos/misc/PatternsDemo.tsx?raw';
 import CustomTooltip from '../demos/misc/CustomTooltip';
 import CustomTooltipSrc from '../demos/misc/CustomTooltip.tsx?raw';
+import TimeZoneDemo from '../demos/misc/TimeZoneDemo';
+import TimeZoneDemoSrc from '../demos/misc/TimeZoneDemo.tsx?raw';
+import BrokenAxisDemo from '../demos/misc/BrokenAxisDemo';
+import BrokenAxisDemoSrc from '../demos/misc/BrokenAxisDemo.tsx?raw';
 import WaffleEntrancesDemo from '../demos/waffle/WaffleEntrancesDemo';
 import WaffleEntrancesSrc from '../demos/waffle/WaffleEntrancesDemo.tsx?raw';
 import TimeSeries from '../demos/lines/TimeSeries';
@@ -23,7 +29,7 @@ import MillionPoints from '../demos/scatter/MillionPoints';
 import ComposableBars from '../demos/bars/ComposableBars';
 import ComposableBarsSrc from '../demos/bars/ComposableBars.tsx?raw';
 import { revenue } from '../demos/data';
-import { Callout, Demo, H2, H3, Page, PropsTable, useSite } from '../components/docs';
+import { Callout, Demo, H2, Page, PropsTable, useSite } from '../components/docs';
 import { CodeBlock } from '../components/highlight';
 
 export function AnimationPage() {
@@ -100,7 +106,7 @@ export function InteractionPage() {
       />
       <H2>Zoom & pan</H2>
       <p>
-        Set <code>zoom: true</code> on a continuous x axis. Scroll to zoom around the cursor, drag to pan, and double-click to reset. Zooming only
+        Set <code>zoom: true</code> on a continuous x axis. Ctrl / ⌘ + scroll zooms around the cursor (a plain scroll does too once the chart has focus, so the page still scrolls past it; <code>zoom: {'{'} wheel: 'always' {'}'}</code> zooms on every scroll), pinch zooms on touch screens, drag to pan, and double-click to reset. Zooming only
         changes scale domains, so GPU buffers are rewritten in place without allocation.
       </p>
       <Demo>
@@ -191,6 +197,28 @@ export function AxesPage() {
       <Demo>
         <TimeSeries />
       </Demo>
+      <H2>Time zones</H2>
+      <p>
+        By default a <code>time</code> axis follows the viewer's local time and a <code>utc</code> axis follows UTC. Set <code>timeZone</code> to an
+        IANA name such as <code>'America/New_York'</code> to show the same instants in that zone for every viewer: day ticks land on midnight there,
+        hour ticks on its whole hours (half-hour zones like <code>'Asia/Kolkata'</code> included), and tick labels, tooltips, screen reader text and
+        data exports read its clock. Daylight-saving changes give 23- and 25-hour days, a skipped hour has no tick and a repeated hour gets two.
+        The zone rules come from the browser's built-in <code>Intl</code>, so there is nothing extra to load. An unknown name logs one warning
+        and keeps the default.
+      </p>
+      <Demo title="TimeZoneDemo.tsx" code={TimeZoneDemoSrc}>
+        <TimeZoneDemo />
+      </Demo>
+      <H2>Broken axes</H2>
+      <p>
+        <code>breaks: [{'{'} from, to, gap {'}'}]</code> on a continuous linear or time axis skips value ranges: each break takes{' '}
+        <code>gap</code> pixels (default 12) and the rest of the axis is shared by the kept ranges. Ticks avoid the gaps, and the axis draws a
+        zigzag at each break (also in SVG exports). Zoom windows stay in data units, so a zoomed window keeps the breaks it covers; a broken axis
+        lays out on every zoom frame instead of moving the marks on the GPU, and a drag pan does not follow the pointer exactly across a break.
+      </p>
+      <Demo title="BrokenAxisDemo.tsx" code={BrokenAxisDemoSrc}>
+        <BrokenAxisDemo />
+      </Demo>
       <H2>Axis options</H2>
       <PropsTable
         rows={[
@@ -199,10 +227,12 @@ export function AxesPage() {
           { name: 'position', type: "'top' | 'bottom' | 'left' | 'right' | 'none'", description: '`none` keeps the scale but hides the axis.' },
           { name: 'min / max / reverse', type: 'number | Date / boolean', description: 'Domain overrides.' },
           { name: 'domainLimit', type: "'nice' | 'strict' | (min, max) => { min, max }", default: "'nice'", description: 'Domain rounding (time axes default to strict).' },
+          { name: 'breaks', type: '{ from, to, gap? }[]', description: 'Value ranges a linear or time axis skips (broken axis).' },
           { name: 'tickNumber / tickValues', type: 'number / values[]', description: 'Tick density or explicit ticks.' },
           { name: 'tickLabelAngle', type: 'number', description: 'Rotated labels; axis size adapts.' },
           { name: 'valueFormatter / numberFormat', type: 'fn / preset | d3 specifier', description: 'Tick and tooltip formatting.' },
           { name: 'labelFormat / granularity', type: "'linear' | 'percentage' | 'duration' | 'time'", description: 'Format families (time labels render two rows).' },
+          { name: 'timeZone', type: 'string (IANA name)', default: 'local (UTC for utc axes)', description: 'Zone that time ticks fall on and that time labels, tooltips and exports use.' },
           { name: 'categoryGapRatio / barGapRatio', type: 'number', description: 'Band spacing.' },
           { name: 'zoom', type: 'boolean | { minSpan, maxSpan }', description: 'Wheel / drag zoom on continuous axes.' },
         ]}
@@ -219,17 +249,38 @@ export function StylingPage() {
         <code>colors</code> accepts a palette name, an array of CSS colors, or design tokens such as <code>blue-900</code> and{' '}
         <code>categorical-300</code>. Tokens adapt to dark mode.
       </p>
+      <p>
+        For readers with colour-vision deficiency, use <code>colors="okabeIto"</code>: eight hues that stay distinct with the common forms
+        of colour blindness. Its yellow is faint on white, so pair thin marks with direct labels, symbols or line types rather than colour alone.
+      </p>
       <Demo title="Palettes.tsx" code={PalettesSrc}>
         <Palettes />
       </Demo>
+      <H2>Patterns</H2>
+      <p>
+        <code>pattern</code> on a series (or on a pie slice's row) draws stripes, dots, a crosshatch, a grid or a zigzag over the fill, so
+        items stay apart without colour: for colour-blind readers, grayscale print and forced-colors mode. Give a name
+        (<code>'stripes'</code>, <code>'stripes-reverse'</code>, <code>'dots'</code>, <code>'crosshatch'</code>, <code>'grid'</code>,{' '}
+        <code>'zigzag'</code>) or <code>{'{ type, color, background, scale, angle }'}</code>, or a function for per-item patterns.{' '}
+        <code>patterns: 'auto'</code> (or <code>theme.patterns</code>) hands each series, or each slice, the next pattern along with its colour.
+      </p>
+      <p>
+        Patterns sit in screen pixels, so they keep their size while you zoom. They are drawn by the GPU shaders and by the D3 renderers, and
+        appear in legend swatches and in SVG, PNG and PDF exports.
+      </p>
+      <Demo title="PatternsDemo.tsx" code={PatternsDemoSrc}>
+        <PatternsDemo />
+      </Demo>
       <H2>Dark mode</H2>
       <p>
-        Set <code>colorScheme="dark"</code>. Use the moon button in the top bar to switch every demo on this site.
+        Set <code>colorScheme="dark"</code>. Use the moon button in the top bar to switch every demo on this site.{' '}
+        <code>colorScheme="auto"</code> (or <code>theme: 'auto'</code>) follows the reader's system setting
+        (<code>prefers-color-scheme</code>) and switches live when it changes; server rendering treats it as light.
       </p>
       <H2>CSS hooks</H2>
       <CodeBlock
         code={`.rgl-root { --rgl-font: 'Inter'; --rgl-tooltip-bg: #101114; }
-.rgl-legend-item[data-hidden] { opacity: .3; }
+.rgl-legend-item[data-hidden] { color: var(--rgl-muted); }
 .rgl-tooltip { border-radius: 12px; }`}
       />
       <H2>Line types, widths and symbols</H2>
@@ -261,6 +312,36 @@ export function LocalizationPage() {
           { name: 'noDataText / loadingText', type: 'string', description: 'Localizable built-in strings.' },
         ]}
       />
+      <H2>Localizing UI text</H2>
+      <p>
+        Every piece of text the chart writes itself (the loading and empty states, toolbar and zoom buttons, the data table, the wheel
+        hint, marquee badges, drill-down breadcrumbs, and what screen readers hear) comes from one message catalog. Pass any subset as{' '}
+        <code>messages</code>; the rest stay English. Text that depends on values is a function, so word order and plurals can follow the
+        language. Values arrive already formatted with the chart's <code>locale</code>.
+      </p>
+      <CodeBlock
+        code={`import { BarChart } from '@rsc-gl/react';
+import type { ChartMessages } from '@rsc-gl/core';
+
+const de: Partial<ChartMessages> = {
+  loading: 'Wird geladen …',
+  noData: 'Keine Daten',
+  showTable: 'Datentabelle',
+  hideTable: 'Tabelle ausblenden',
+  toolbar: 'Diagrammaktionen',
+  downloadPng: 'PNG herunterladen',
+  wheelHint: (key) => \`\${key} gedrückt halten und scrollen zum Zoomen\`,
+  typeName: (type) => ({ bar: 'Balken', line: 'Linien' })[type] ?? type,
+  itemAnnouncement: ({ item, position, count }) => \`\${item}. \${position} von \${count}.\`,
+  values: (count, n) => \`\${count} \${n === 1 ? 'Wert' : 'Werte'}\`,
+};
+
+<BarChart locale="de-DE" messages={de} dataTableButton series={[{ data: [3, 9, 5] }]} />`}
+      />
+      <p>
+        Keep one catalog object per language (a module constant, or memoized) so the chart does not redo its text on every render.{' '}
+        <code>DEFAULT_MESSAGES</code> from <code>@rsc-gl/core</code> lists every key with its English text.
+      </p>
     </Page>
   );
 }

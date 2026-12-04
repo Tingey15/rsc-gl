@@ -1,0 +1,103 @@
+# Lint, type checks, unit tests, package checks (publint, attw, Node/SSR import) and browser tests on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      update-visual-baselines:
+        description: Regenerate the Linux visual baselines and upload them as an artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      # Builds and packs each package, then runs publint, attw and a plain-Node import / SSR smoke test.
+      - run: npm run check:packages
+      - name: Build docs
+        run: npm run build -w @rsc-gl/docs
+
+  browser:
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
+
+  # Visual regression (e2e/visual.spec.ts). Non-blocking: screenshots differ between operating systems (fonts,
+  # software rasterizer), so CI compares against Linux baselines (*-visual-linux.png), which must be generated on
+  # Linux. When none are committed yet (or on a manual run with update-visual-baselines), this job generates them
+  # and uploads them as the `visual-baselines-linux` artifact: download it, copy the PNGs into
+  # e2e/visual.spec.ts-snapshots/ and commit. Otherwise it compares and uploads the diffs when something changed.
+  visual:
+    runs-on: ubuntu-latest
+    needs: check
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Look for Linux baselines
+        id: baselines
+        env:
+          UPDATE: ${{ inputs.update-visual-baselines }}
+        run: |
+          if [ "$UPDATE" != "true" ] && ls e2e/visual.spec.ts-snapshots/*-visual-linux.png >/dev/null 2>&1; then
+            echo "mode=compare" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=update" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Compare screenshots
+        if: steps.baselines.outputs.mode == 'compare'
+        run: npm run test:visual
+      - name: Generate Linux baselines
+        if: steps.baselines.outputs.mode == 'update'
+        run: npm run test:visual:update
+      - uses: actions/upload-artifact@v4
+        if: steps.baselines.outputs.mode == 'update'
+        with:
+          name: visual-baselines-linux
+          path: e2e/visual.spec.ts-snapshots/*-visual-linux.png
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: visual-diffs
+          path: test-results/
+          retention-days: 7

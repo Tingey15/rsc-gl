@@ -48,3 +48,12 @@ export const isD3Backend = (type: string | null | undefined): type is 'd3-svg' |
 export function isVectorDevice(device: GpuDevice | null | undefined): device is VectorDevice {
   return !!device && (device as Partial<VectorDevice>).vector === true;
 }
+
+/**
+ * True when marks may create GPU resources on `device` ahead of their first draw: a live
+ * GPU device (not a vector device, not lost). Marks request their pipelines during layout
+ * this way, so the driver can compile several programs in parallel before the first frame.
+ */
+export function canPrepareGpu(device: GpuDevice | null | undefined): device is GpuDevice {
+  return !!device && !isVectorDevice(device) && !device.lost && typeof device.createPipeline === 'function';
+}

@@ -8,7 +8,9 @@ import {
   getFormatter,
   getInterpolator,
   getTheme,
+  watchColorScheme,
   injectStyles,
+  applyDataStyles,
   packColor,
   prefersReducedMotion,
   parseCss,
@@ -30,6 +32,7 @@ import {
 import { lookAt, multiply, perspective, project, type Mat4, type Vec3 } from './math';
 import { BoxMark, Lines3D, SpriteMark, SurfaceMark, TextMark3D, type BoxAttrs, type Frame3D, type Label3D, type SpriteAttrs } from './marks3d';
 import { MeshMark3D } from './mesh3d';
+import { PickIds } from './pick-ids';
 import { boxesToMeshes, contourSegments, type BarShape } from './shapes3d';
 import type { ExtraChart3DOptions, Parts3D } from './layouts3d';
 import { minOf, maxOf } from '@rsc-gl/core';
@@ -90,7 +93,8 @@ export interface Rect2D {
 }
 
 interface BaseOptions3D {
-  colorScheme?: 'light' | 'dark';
+  /** 'auto' follows the system setting (prefers-color-scheme) and switches live. */
+  colorScheme?: 'light' | 'dark' | 'auto';
   colors?: string | string[];
   xAxis?: Axis3DOptions;
   yAxis?: Axis3DOptions;
@@ -118,6 +122,13 @@ interface BaseOptions3D {
   dataTableButton?: boolean;
   /** Lets the S key play the focused series as tones. */
   sonification?: boolean;
+  /**
+   * Mouse wheel zoom. 'focus' (default, also `true`): the plain wheel zooms once the chart has focus
+   * (clicked or tabbed to); Ctrl / ⌘ + wheel (and trackpad pinch) always zooms. Over an unfocused chart
+   * the page scrolls and a short hint explains the modifier. 'always': every wheel over the chart zooms.
+   * `false`: the wheel never zooms (keyboard + / − and pinch still do).
+   */
+  wheelZoom?: boolean | 'always' | 'focus';
 }
 
 export interface Bar3DOptions extends BaseOptions3D {
@@ -222,7 +233,8 @@ const UNSUPPORTED_DETAIL = '3D charts need WebGPU or WebGL2.';
  */
 export class Chart3D implements Renderable {
   readonly root: HTMLElement;
-  private readonly canvas: HTMLCanvasElement;
+  /** Replaced by a fresh element when the backend type changes (a canvas keeps its first context type). */
+  private canvas: HTMLCanvasElement;
   private readonly overlay: HTMLCanvasElement;
   private readonly tooltip: HTMLElement;
   private readonly engine: RenderEngine;
@@ -230,6 +242,7 @@ export class Chart3D implements Renderable {
   private surface: GpuSurface | null = null;
   private options: Chart3DOptions;
   private theme: ChartTheme;
+  private stopSchemeWatch: (() => void) | null = null;
   private width = 0;
   private height = 0;
   private dpr = 1;
@@ -243,7 +256,18 @@ export class Chart3D implements Renderable {
   private dist = 3.7;
   private vAz = 0;
   private vEl = 0;
-  private dragging: { x: number; y: number; t: number } | null = null;
+  /** Pointers (mouse, pen, touch) held down on the chart, at their last position (client px). */
+  private readonly pointers = new Map<number, { x: number; y: number }>();
+  /** Two-pointer gesture state at the last move: finger distance and midpoint (client px). */
+  private pinch: { d: number; mx: number; my: number } | null = null;
+  /** Where the gesture started and how far (px) the first pointer has travelled since: a click after a drag is ignored. */
+  private downAt: { x: number; y: number } | null = null;
+  private travel = 0;
+  private suppressClick = false;
+  private lastMoveT = 0;
+  /** Two-finger pan: the orbit target moved along the camera's right / up vectors (world units). */
+  private panX = 0;
+  private panY = 0;
   private lastTick = 0;
   private viewProj: Mat4 = new Float32Array(16);
   // Projection and the flat (2D-matching) blend; tweened together with the angles.
@@ -307,9 +331,29 @@ export class Chart3D implements Renderable {
   private lastGridSide = '';
   private text: TextMark3D | null = null;
   private pickTarget: GpuRenderTarget | null = null;
-  private pendingPick: { x: number; y: number } | null = null;
+  /** A pick waiting for the next frame (one per frame at most); `click` picks fire `onItemClick`. */
+  private pendingPick: { x: number; y: number; click?: boolean } | null = null;
   private pickBusy = false;
   private lastPick: Item3D | null = null;
+  /** Where (px) and with which camera the last hover pick was made, so a click there can reuse it. */
+  private lastPickAt: { x: number; y: number; viewProj: Mat4 } | null = null;
+  /** Pick ids shared by the marks: (seriesIndex, dataIndex) ↔ the 24-bit id the pick pass writes. */
+  private pickIds = new PickIds();
+  /** Item position by (seriesIndex, dataIndex), built on the first pick after a layout. */
+  private itemIndex: Map<number, number> | null = null;
+  /** Ctrl + wheel hint (shown on a plain wheel over an unfocused chart). */
+  private wheelHint: HTMLElement | null = null;
+  private wheelHintTimer: ReturnType<typeof setTimeout> | null = null;
+  private wheelHintShown = 0;
+  /** Device pixel ratio watcher (re-armed after every change). */
+  private dprQuery: MediaQueryList | null = null;
+  private readonly onDprChange = () => {
+    this.watchDpr();
+    this.resize();
+  };
+  /** "No GPU" message, and the D3-renderer notice. */
+  private stateEl: HTMLElement | null = null;
+  private notice: HTMLElement | null = null;
 
   // Accessibility: live region, generated summary, data table, shortcut help, keyboard focus.
   private readonly liveRegion: HTMLElement;
@@ -327,7 +371,7 @@ export class Chart3D implements Renderable {
 
   constructor(container: HTMLElement, options: Chart3DOptions, engine: RenderEngineOptions | RenderEngine) {
     this.options = options;
-    this.theme = getTheme(options.colorScheme ?? 'light');
+    this.theme = this.schemeTheme(options);
     this.engine = engine instanceof RenderEngine ? engine : RenderEngine.get(engine);
     this.root = document.createElement('div');
     Object.assign(this.root.style, { position: 'relative', width: '100%', height: '100%', touchAction: 'none', cursor: 'grab', outline: 'none' });
@@ -335,7 +379,7 @@ export class Chart3D implements Renderable {
     this.root.className = 'rgl-root3d';
     this.root.setAttribute('role', 'graphics-document');
     this.root.setAttribute('aria-roledescription', '3D visualization');
-    injectStyles(container.ownerDocument);
+    injectStyles(container);
     const uid = `rgl3d-${++Chart3D.ids}`;
     const el = (cls: string, id?: string) => {
       const e = document.createElement('div');
@@ -391,6 +435,7 @@ export class Chart3D implements Renderable {
     this.bind();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.root);
+    this.watchDpr();
     this.engine.add(this);
     this.engine
       .getDevice()
@@ -401,18 +446,9 @@ export class Chart3D implements Renderable {
         // The D3 renderers draw 2D vector marks only: show a notice instead of a surface, but still lay the data
         // out (on the CPU, nothing is drawn) so the description, data table and keyboard announcements keep working.
         this.unsupported = isVectorDevice(d);
-        if (this.unsupported) {
-          this.root.append(unsupportedNotice(this.root.ownerDocument, D3_UNSUPPORTED_TITLE, UNSUPPORTED_DETAIL));
-          this.canvas.hidden = true;
-          this.overlay.hidden = true;
-        } else this.surface = d.createSurface(this.canvas);
-        this.boxes = new BoxMark(d);
-        this.sprites = new SpriteMark(d);
-        this.surfaceMark = new SurfaceMark(d);
-        this.grid = new Lines3D(d);
-        this.wire = new Lines3D(d);
-        this.mesh = new MeshMark3D(d);
-        this.text = new TextMark3D(d, atlas());
+        if (this.unsupported) this.showUnsupported();
+        else this.surface = d.createSurface(this.canvas);
+        this.createMarks(d);
         this.resize();
         this.layout();
         if (this.unsupported) {
@@ -423,9 +459,38 @@ export class Chart3D implements Renderable {
       .catch((e) => {
         // Nothing will ever draw: settle `ready()` rather than leave callers waiting.
         console.error('[rsc-gl] 3D chart setup failed', e);
-        this.deviceFailed = true;
-        this.settleReady();
+        this.onDeviceFailed(e instanceof Error ? e : new Error(String(e)));
       });
+  }
+
+  private createMarks(d: GpuDevice): void {
+    this.boxes = new BoxMark(d);
+    this.sprites = new SpriteMark(d);
+    this.surfaceMark = new SurfaceMark(d);
+    this.grid = new Lines3D(d);
+    this.wire = new Lines3D(d);
+    this.mesh = new MeshMark3D(d);
+    this.text = new TextMark3D(d, atlas());
+  }
+
+  /** D3 renderers draw 2D vector marks only: the chart shows a notice instead of a surface. */
+  private showUnsupported(): void {
+    if (!this.notice) {
+      this.notice = unsupportedNotice(this.root, D3_UNSUPPORTED_TITLE, UNSUPPORTED_DETAIL);
+      this.root.append(this.notice);
+    }
+    this.canvas.hidden = true;
+    this.overlay.hidden = true;
+  }
+
+  /** Watches for device pixel ratio changes (browser zoom, moving to another screen). */
+  private watchDpr(): void {
+    this.dprQuery?.removeEventListener('change', this.onDprChange);
+    this.dprQuery = null;
+    if (this.destroyed || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    // A resolution query matches one ratio only, so it is re-armed for the new ratio after every change.
+    this.dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    this.dprQuery.addEventListener?.('change', this.onDprChange);
   }
 
   private settleReady(): void {
@@ -519,16 +584,16 @@ export class Chart3D implements Renderable {
    * `setOptions` when only functions changed call this so handlers never go stale.
    */
   syncCallbacks(options: Chart3DOptions): void {
-    const target = this.options as unknown as Record<string, unknown>;
-    const next = options as unknown as Record<string, unknown>;
-    // Removed callbacks are copied too (as undefined), so an old handler stops firing.
-    for (const k of new Set([...Object.keys(target), ...Object.keys(next)])) if (typeof target[k] === 'function' || typeof next[k] === 'function') target[k] = next[k];
+    if (!syncFunctions(this.options, options, 0)) return;
+    // Axis formatters are read when the labels are built: rebuild them with the new closures.
+    this.lastGridSide = '';
+    this.engine.invalidate(this);
   }
 
   setOptions(options: Chart3DOptions): void {
     const prevCam = this.options.camera;
     this.options = options;
-    this.theme = getTheme(options.colorScheme ?? 'light');
+    this.theme = this.schemeTheme(options);
     this.applyColors();
     this.root.tabIndex = options.keyboardNavigation === false ? -1 : 0;
     this.tableButton.hidden = !options.dataTableButton;
@@ -536,9 +601,30 @@ export class Chart3D implements Renderable {
     this.layout();
   }
 
+  /** The theme for `colorScheme`; 'auto' watches the system setting (until the option changes or `destroy`). */
+  private schemeTheme(options: Chart3DOptions): ChartTheme {
+    if (options.colorScheme === 'auto') {
+      this.stopSchemeWatch ??= watchColorScheme(() => {
+        if (this.destroyed) return;
+        this.theme = getTheme('auto');
+        this.applyColors();
+        this.layout();
+      });
+    } else {
+      this.stopSchemeWatch?.();
+      this.stopSchemeWatch = null;
+    }
+    return getTheme(options.colorScheme ?? 'light');
+  }
+
   destroy(): void {
     this.destroyed = true;
+    this.stopSchemeWatch?.();
+    this.stopSchemeWatch = null;
     this.settleReady();
+    this.dprQuery?.removeEventListener('change', this.onDprChange);
+    this.dprQuery = null;
+    if (this.wheelHintTimer) clearTimeout(this.wheelHintTimer);
     if (this.a11yTimer) clearTimeout(this.a11yTimer);
     this.sound?.stop();
     this.engine.remove(this);
@@ -556,8 +642,44 @@ export class Chart3D implements Renderable {
   }
 
   onDeviceChanged(device: GpuDevice): void {
+    if (this.destroyed) return;
+    const previous = this.device;
+    try {
+      this.surface?.destroy();
+      this.pickTarget?.destroy();
+    } catch {
+      /* resources of a lost device */
+    }
+    this.surface = null;
+    this.pickTarget = null;
+    this.pickBusy = false;
+    if (this.stateEl) this.stateEl.hidden = true;
+    this.deviceFailed = false;
     this.device = device;
-    this.surface = device.createSurface(this.canvas);
+    this.root.dataset.renderer = device.type;
+    this.unsupported = isVectorDevice(device);
+    if (this.unsupported) {
+      // The GPU backends kept failing and the engine moved to a D3 renderer.
+      this.showUnsupported();
+      this.deviceFailed = true;
+      this.settleReady();
+    } else {
+      // A canvas keeps the context type it was first given (webgpu, or the 2D context WebGL2 blits into),
+      // so a different backend needs a fresh canvas element.
+      if (previous && previous.type !== device.type) {
+        const canvas = document.createElement('canvas');
+        canvas.style.cssText = this.canvas.style.cssText;
+        this.canvas.replaceWith(canvas);
+        this.canvas = canvas;
+      }
+      this.notice?.remove();
+      this.notice = null;
+      this.canvas.hidden = false;
+      this.overlay.hidden = false;
+      this.surface = device.createSurface(this.canvas);
+    }
+    // The first device never arrived (it failed): build the marks for this one.
+    if (!this.boxes) this.createMarks(device);
     this.boxes?.setDevice(device);
     this.sprites?.setDevice(device);
     this.surfaceMark?.setDevice(device);
@@ -565,8 +687,42 @@ export class Chart3D implements Renderable {
     this.wire?.setDevice(device);
     this.mesh?.setDevice(device);
     this.text?.setDevice(device);
-    this.pickTarget = null;
     this.layout();
+  }
+
+  /** The engine could not create a GPU device (or a replacement after a loss): say so in the chart. */
+  onDeviceFailed(error: Error): void {
+    if (this.destroyed) return;
+    if (!this.stateEl) {
+      const el = document.createElement('div');
+      el.className = 'rgl-state3d';
+      el.setAttribute('role', 'status');
+      Object.assign(el.style, {
+        position: 'absolute',
+        inset: '0',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px',
+        textAlign: 'center',
+        font: '13px/1.4 Inter, system-ui, sans-serif',
+        opacity: '0.75',
+        pointerEvents: 'none',
+        zIndex: '4',
+      });
+      this.stateEl = el;
+      this.root.append(el);
+    }
+    this.stateEl.textContent = `GPU rendering unavailable: ${error.message}`;
+    this.stateEl.hidden = false;
+    this.deviceFailed = true;
+    this.settleReady();
+  }
+
+  /** The camera as the user left it: azimuth and elevation in degrees, distance in world units, fov in degrees. */
+  get cameraState(): { azimuth: number; elevation: number; distance: number; fov: number } {
+    const deg = (r: number) => (r * 180) / Math.PI;
+    return { azimuth: deg(this.az), elevation: deg(this.el), distance: this.dist, fov: deg(this.fov) };
   }
 
   private applyCamera(initial: boolean): void {
@@ -661,11 +817,14 @@ export class Chart3D implements Renderable {
 
   /** View-projection for the given angles at the current fov, distance and depth. */
   private cameraMatrix(az: number, el: number): Mat4 {
-    const target: Vec3 = [0, SIZE_Y * 0.38, 0];
     const d = this.dist;
-    const eye: Vec3 = [target[0] + d * Math.cos(el) * Math.sin(az), target[1] + d * Math.sin(el), target[2] + d * Math.cos(el) * Math.cos(az)];
     // Up follows the orbit, so a straight-down view (elevation 90°) stays well defined.
     const up: Vec3 = [-Math.sin(el) * Math.sin(az), Math.cos(el), -Math.sin(el) * Math.cos(az)];
+    // A two-finger pan moves the orbit target across the view.
+    const px = this.panX;
+    const py = this.panY;
+    const target: Vec3 = [Math.cos(az) * px + up[0] * py, SIZE_Y * 0.38 + up[1] * py, -Math.sin(az) * px + up[2] * py];
+    const eye: Vec3 = [target[0] + d * Math.cos(el) * Math.sin(az), target[1] + d * Math.sin(el), target[2] + d * Math.cos(el) * Math.cos(az)];
     // Near / far hug the scene, so far-away near-orthographic cameras keep their depth precision.
     const proj = perspective(this.fov, this.width / Math.max(1, this.height), Math.max(0.05, d - 6), Math.max(50, d + 10));
     const s = Math.max(MIN_DEPTH, this.depth);
@@ -731,6 +890,8 @@ export class Chart3D implements Renderable {
     this.frameMode = 'box';
     this.extraLabels = [];
     this.pickMode = undefined;
+    /** Everything the pick pass may draw, for the id table. */
+    let pickable: { seriesIndex: number; dataIndex: number }[][] = [];
 
     if (o.type === 'bar') {
       const rows = o.values;
@@ -767,6 +928,7 @@ export class Chart3D implements Renderable {
           });
         });
       });
+      pickable = [items];
       const barTr = this.first ? tr : { ...tr, stagger: 0.15 };
       if ((o.shape ?? 'box') === 'box') {
         this.boxes!.update(items, barTr, now);
@@ -809,6 +971,7 @@ export class Chart3D implements Renderable {
           });
         });
       });
+      pickable = [items];
       this.sprites!.update(items, tr, now);
       this.boxes!.update([], tr, now);
       this.mesh!.update([], tr, now);
@@ -904,6 +1067,7 @@ export class Chart3D implements Renderable {
         return;
       }
       const parts = extraModule.layoutExtra(o, { scheme, palette, fv, center: [0, SIZE_Y * 0.38, 0] });
+      pickable = [parts.boxes ?? [], parts.sprites ?? [], parts.meshes ?? []];
       this.xScale = parts.scales?.x ?? null;
       this.yScale = parts.scales?.y ?? null;
       this.zScale = parts.scales?.z ?? null;
@@ -917,6 +1081,12 @@ export class Chart3D implements Renderable {
       this.frameMode = parts.frame;
       this.pickMode = parts.picking;
     }
+    // Marks upload lazily (at their next draw), so the table is in place before any id is written.
+    this.pickIds = new PickIds(pickable.flat());
+    for (const m of [this.boxes, this.sprites, this.mesh]) if (m) m.pickIds = this.pickIds;
+    this.itemIndex = null;
+    this.lastPick = null;
+    this.lastPickAt = null;
     this.lastGridSide = '';
     this.first = false;
     this.laidOut = true;
@@ -1020,7 +1190,8 @@ export class Chart3D implements Renderable {
     let moving = false;
     // An export redraws the current state: no camera steps, tween or highlight fade.
     const live = !this.exporting;
-    if (live && !this.dragging) {
+    const held = this.pointers.size > 0;
+    if (live && !held) {
       if (Math.abs(this.vAz) > 1e-4 || Math.abs(this.vEl) > 1e-4) {
         this.az += this.vAz;
         this.el = this.stepElevation(this.vEl);
@@ -1116,45 +1287,72 @@ export class Chart3D implements Renderable {
       this.runPick(frame);
     }
 
-    return moving || fading || !!this.dragging || !!this.boxes?.isAnimating(now) || !!this.sprites?.isAnimating(now) || !!this.surfaceMark?.isAnimating(now) || !!this.mesh?.isAnimating(now);
+    return moving || fading || held || !!this.boxes?.isAnimating(now) || !!this.sprites?.isAnimating(now) || !!this.surfaceMark?.isAnimating(now) || !!this.mesh?.isAnimating(now);
   }
 
-  /** GPU picking: render ids offscreen and read the pixel under the pointer. */
+  /**
+   * GPU picking: render ids offscreen and read the pixel under the pointer. At most one pick per frame
+   * (the latest pointer position wins), none while a pick is in flight, and hover picks wait while the
+   * user orbits or the view glides after a fling. The pass is scissored to the one pixel it reads.
+   */
   private runPick(frame: Frame3D): void {
     const p = this.pendingPick;
-    if (!p || this.pickBusy || !this.device) return;
+    if (!p || this.pickBusy || !this.device || this.unsupported) return;
+    if (!p.click && (this.pointers.size > 0 || Math.abs(this.vAz) > 1e-4 || Math.abs(this.vEl) > 1e-4)) return;
     this.pendingPick = null;
     const pw = Math.round(this.width * this.dpr);
     const ph = Math.round(this.height * this.dpr);
+    const x = Math.min(pw - 1, Math.max(0, Math.floor(p.x * this.dpr)));
+    const y = Math.min(ph - 1, Math.max(0, Math.floor(p.y * this.dpr)));
     this.pickTarget ??= this.device.createRenderTarget(pw, ph);
     this.pickTarget.resize(pw, ph);
     const pass = this.pickTarget.beginPass({ clearColor: [0, 0, 0, 0] });
     pass.setViewport({ x: 0, y: 0, width: pw, height: ph });
+    pass.setScissor({ x, y, width: 1, height: 1 });
     this.boxes?.drawPick(pass, frame);
     this.sprites?.drawPick(pass, frame);
     this.mesh?.drawPick(pass, frame);
+    pass.setScissor(null);
     pass.end();
     this.pickBusy = true;
+    const ids = this.pickIds;
+    const viewProj = this.viewProj;
     this.pickTarget
-      .readPixel(p.x * this.dpr, p.y * this.dpr)
+      .readPixel(x, y)
       .then((px) => {
         this.pickBusy = false;
-        const id = px[0] + px[1] * 256 + px[2] * 65536;
+        // A relayout since the pass renumbered the items: the id means nothing now.
+        if (this.destroyed || ids !== this.pickIds) return;
+        const ref = ids.decode(PickIds.fromPixel(px));
         let item: Item3D | null = null;
-        if (id > 0) {
-          const si = Math.floor((id - 1) / 65536);
-          const di = (id - 1) % 65536;
-          const it = this.items.find((x) => x.info.seriesIndex === si && x.info.dataIndex === di);
-          const s = it && project(this.viewProj, it.pos, this.width, this.height);
-          if (it && s) item = { ...it.info, anchor: { x: s.x, y: s.y } };
+        const idx = ref ? this.itemAt(ref.seriesIndex, ref.dataIndex) : -1;
+        if (idx >= 0) {
+          const it = this.items[idx];
+          const s = project(this.viewProj, it.pos, this.width, this.height);
+          if (s) item = { ...it.info, anchor: { x: s.x, y: s.y } };
         }
         this.lastPick = item;
+        this.lastPickAt = { x: p.x, y: p.y, viewProj };
         this.applyHover(item);
+        if (p.click && item) this.options.onItemClick?.(item);
         if (this.pendingPick) this.engine.invalidate(this);
       })
       .catch(() => {
         this.pickBusy = false;
       });
+  }
+
+  /** Position in `items` of (seriesIndex, dataIndex), or -1. */
+  private itemAt(seriesIndex: number, dataIndex: number): number {
+    if (!this.itemIndex) {
+      const index = new Map<number, number>();
+      this.items.forEach((it, i) => {
+        const k = it.info.seriesIndex * 4294967296 + it.info.dataIndex;
+        if (!index.has(k)) index.set(k, i);
+      });
+      this.itemIndex = index;
+    }
+    return this.itemIndex.get(seriesIndex * 4294967296 + dataIndex) ?? -1;
   }
 
   private applyHover(item: Item3D | null): void {
@@ -1235,12 +1433,13 @@ export class Chart3D implements Renderable {
     }
     const th = this.theme;
     Object.assign(t.style, { background: th.tooltipBackground, color: th.tooltipText, border: `1px solid ${th.tooltipBorder}`, opacity: '1' });
-    const html = `<div style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:3px;background:${item.color}"></span>${escapeHtml(item.label)}</div>${item.rows
-      .map((r) => `<div style="display:flex;gap:14px;justify-content:space-between"><span style="opacity:.7">${escapeHtml(r.label)}</span><b>${escapeHtml(r.value)}</b></div>`)
+    const html = `<div class="rgl3d-tip-head"><span class="rgl3d-tip-swatch" data-rgl-bg="${escapeHtml(item.color)}"></span>${escapeHtml(item.label)}</div>${item.rows
+      .map((r) => `<div class="rgl3d-tip-row"><span>${escapeHtml(r.label)}</span><b>${escapeHtml(r.value)}</b></div>`)
       .join('')}`;
     // The focused item's tooltip is placed every frame: rewriting and measuring it each time forces a layout.
     if (html !== this.tipHtml || !this.tipW) {
       t.innerHTML = html;
+      applyDataStyles(t);
       this.tipHtml = html;
       this.tipW = t.offsetWidth;
       this.tipH = t.offsetHeight;
@@ -1258,68 +1457,228 @@ export class Chart3D implements Renderable {
     }
   }
 
+  /** Finger distance and midpoint of the first two pointers. */
+  private pinchState(): { d: number; mx: number; my: number } | null {
+    const it = this.pointers.values();
+    const a = it.next().value;
+    const b = it.next().value;
+    if (!a || !b) return null;
+    return { d: Math.hypot(b.x - a.x, b.y - a.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  }
+
+  /** Moves the orbit target with the fingers (screen px → world units at the target's depth). */
+  private panBy(dx: number, dy: number): void {
+    const k = (2 * this.dist * Math.tan(this.fov / 2)) / Math.max(1, this.height);
+    const lim = SIZE_X;
+    this.panX = Math.max(-lim, Math.min(lim, this.panX - dx * k));
+    this.panY = Math.max(-lim, Math.min(lim, this.panY + dy * k));
+  }
+
+  private gpuPicking(): boolean {
+    return this.options.type !== 'surface' && !!this.device && (this.pickMode ?? this.options.picking ?? 'gpu') === 'gpu';
+  }
+
+  /** True when focus is on the chart or inside it (shadow roots included). */
+  private hasFocus(): boolean {
+    const root = this.root.getRootNode() as Document | ShadowRoot;
+    const active = root.activeElement ?? this.root.ownerDocument.activeElement;
+    return !!active && this.root.contains(active);
+  }
+
+  private onWheel(e: WheelEvent): void {
+    const mode = this.options.wheelZoom ?? 'focus';
+    if (mode === false) return;
+    // Ctrl / ⌘ + wheel is also what a trackpad pinch sends.
+    const modifier = e.ctrlKey || e.metaKey;
+    if (mode !== 'always' && !modifier && !this.hasFocus()) {
+      // Let the page scroll; explain how to zoom.
+      this.showWheelHint();
+      return;
+    }
+    const before = this.dist;
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? Math.max(1, this.height) : 1);
+    this.zoomTo(this.dist * Math.exp(px * 0.001));
+    // Ctrl / ⌘ + wheel is always taken (the browser would zoom the page); a plain wheel at a zoom limit scrolls the page.
+    if (this.dist === before && !modifier) return;
+    e.preventDefault();
+    this.hideWheelHint();
+    this.engine.invalidate(this);
+  }
+
+  /** Small auto-hiding "Ctrl + scroll" hint; shown at most once per hover (and every few seconds). */
+  private showWheelHint(): void {
+    const now = performance.now();
+    if (this.wheelHintShown && now - this.wheelHintShown < 4000) return;
+    this.wheelHintShown = now;
+    if (!this.wheelHint) {
+      const h = document.createElement('div');
+      h.className = 'rgl-wheel-hint';
+      h.setAttribute('aria-hidden', 'true');
+      Object.assign(h.style, {
+        position: 'absolute',
+        left: '50%',
+        bottom: '12px',
+        transform: 'translateX(-50%)',
+        padding: '6px 10px',
+        borderRadius: '6px',
+        font: '12px/1.3 Inter, system-ui, sans-serif',
+        background: 'var(--rgl-tooltip-bg)',
+        color: 'var(--rgl-tooltip-text)',
+        border: '1px solid var(--rgl-tooltip-border)',
+        boxShadow: '0 4px 16px rgba(0,0,0,.16)',
+        pointerEvents: 'none',
+        whiteSpace: 'nowrap',
+        zIndex: '6',
+        opacity: '0',
+        transition: 'opacity .15s',
+      });
+      h.textContent = 'Hold Ctrl (⌘ on Mac) and scroll to zoom';
+      this.root.append(h);
+      this.wheelHint = h;
+    }
+    this.wheelHint.hidden = false;
+    this.wheelHint.style.opacity = '1';
+    if (this.wheelHintTimer) clearTimeout(this.wheelHintTimer);
+    this.wheelHintTimer = setTimeout(() => this.hideWheelHint(), 1600);
+  }
+
+  private hideWheelHint(): void {
+    if (this.wheelHintTimer) clearTimeout(this.wheelHintTimer);
+    this.wheelHintTimer = null;
+    if (this.wheelHint) this.wheelHint.style.opacity = '0';
+  }
+
   private bind(): void {
     const el = this.root;
     el.addEventListener('pointerdown', (e) => {
-      this.dragging = { x: e.clientX, y: e.clientY, t: performance.now() };
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic or already released pointer */
+      }
+      if (this.pointers.size === 1) {
+        // A new gesture: grabbing stops any glide.
+        this.downAt = { x: e.clientX, y: e.clientY };
+        this.travel = 0;
+        this.suppressClick = false;
+      } else {
+        // Second finger: pinch / pan from here; the gesture is no longer a click.
+        this.suppressClick = true;
+        this.pinch = this.pinchState();
+      }
+      this.vAz = 0;
+      this.vEl = 0;
       this.takeAngles();
-      el.setPointerCapture(e.pointerId);
       el.style.cursor = 'grabbing';
+      // No hover picks while held (a click checks that its pick was made with the current camera).
+      this.pendingPick = null;
       this.showTooltip(null);
       this.engine.invalidate(this);
     });
     el.addEventListener('pointermove', (e) => {
-      const r = el.getBoundingClientRect();
-      if (this.dragging) {
-        const dx = e.clientX - this.dragging.x;
-        const dy = e.clientY - this.dragging.y;
-        this.dragging.x = e.clientX;
-        this.dragging.y = e.clientY;
-        this.vAz = -dx * 0.008;
-        this.vEl = dy * 0.006;
-        this.az += this.vAz;
-        this.el = this.stepElevation(this.vEl);
+      const p = this.pointers.get(e.pointerId);
+      if (p) {
+        const dx = e.clientX - p.x;
+        const dy = e.clientY - p.y;
+        p.x = e.clientX;
+        p.y = e.clientY;
+        if (this.pointers.size === 1) {
+          if (this.downAt) this.travel = Math.max(this.travel, Math.hypot(e.clientX - this.downAt.x, e.clientY - this.downAt.y));
+          this.vAz = -dx * 0.008;
+          this.vEl = dy * 0.006;
+          this.az += this.vAz;
+          this.el = this.stepElevation(this.vEl);
+          this.lastMoveT = performance.now();
+        } else {
+          const next = this.pinchState();
+          const prev = this.pinch;
+          if (prev && next) {
+            if (prev.d > 0 && next.d > 0) this.zoomTo((this.dist * prev.d) / next.d);
+            this.panBy(next.mx - prev.mx, next.my - prev.my);
+          }
+          this.pinch = next;
+        }
         this.engine.invalidate(this);
         return;
       }
+      // Hover only while nothing is held.
+      if (this.pointers.size) return;
+      const r = el.getBoundingClientRect();
       const px = e.clientX - r.left;
       const py = e.clientY - r.top;
-      if (this.options.type !== 'surface' && this.device && (this.pickMode ?? this.options.picking ?? 'gpu') === 'gpu') {
+      if (this.gpuPicking()) {
+        // Coalesced: the next frame picks at the latest position.
         this.pendingPick = { x: px, y: py };
         this.engine.invalidate(this);
         return;
       }
       this.applyHover(this.hit(px, py));
     });
-    const end = () => {
-      if (!this.dragging) return;
-      this.dragging = null;
-      el.style.cursor = 'grab';
+    const end = (e: PointerEvent) => {
+      if (!this.pointers.delete(e.pointerId)) return;
+      if (e.type !== 'pointerup') {
+        // Cancelled (the browser took the gesture over) or capture lost: no click, no glide.
+        this.suppressClick = true;
+        this.vAz = 0;
+        this.vEl = 0;
+      }
+      if (this.travel > 4) this.suppressClick = true;
+      if (this.pointers.size === 1) {
+        // Back to one finger: it keeps orbiting from where it is (its last position is stored), without a jump or fling.
+        this.pinch = null;
+        this.vAz = 0;
+        this.vEl = 0;
+      } else if (this.pointers.size > 1) {
+        this.pinch = this.pinchState();
+      } else {
+        this.pinch = null;
+        this.downAt = null;
+        // Held still before letting go: no glide.
+        if (performance.now() - this.lastMoveT > 100) {
+          this.vAz = 0;
+          this.vEl = 0;
+        }
+        el.style.cursor = 'grab';
+      }
       this.engine.invalidate(this);
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
+    el.addEventListener('lostpointercapture', end);
     el.addEventListener('pointerleave', () => {
+      this.wheelHintShown = 0;
+      if (this.pointers.size) return;
+      this.pendingPick = null;
       this.hl = null;
       this.fadeTarget = 0;
       this.showTooltip(null);
       this.engine.invalidate(this);
     });
     el.addEventListener('click', (e) => {
-      if (!this.options.onItemClick) return;
+      // A click that ends an orbit or pinch (> 4 px) is not a click on an item.
+      const dragged = this.suppressClick || this.travel > 4;
+      this.suppressClick = false;
+      this.travel = 0;
+      if (dragged || !this.options.onItemClick) return;
       const r = el.getBoundingClientRect();
-      const item = (this.pickMode ?? this.options.picking ?? 'gpu') === 'gpu' && this.options.type !== 'surface' ? this.lastPick : this.hit(e.clientX - r.left, e.clientY - r.top);
-      if (item) this.options.onItemClick(item);
+      const px = e.clientX - r.left;
+      const py = e.clientY - r.top;
+      if (!this.gpuPicking()) {
+        const item = this.hit(px, py);
+        if (item) this.options.onItemClick(item);
+        return;
+      }
+      // The hover pick still describes this spot when it was made here with the same camera; otherwise pick afresh.
+      const last = this.lastPickAt;
+      if (last && Math.hypot(last.x - px, last.y - py) <= 1 && sameMatrix(last.viewProj, this.viewProj)) {
+        if (this.lastPick) this.options.onItemClick(this.lastPick);
+        return;
+      }
+      this.pendingPick = { x: px, y: py, click: true };
+      this.engine.invalidate(this);
     });
-    el.addEventListener(
-      'wheel',
-      (e) => {
-        e.preventDefault();
-        this.zoomTo(this.dist * Math.exp(e.deltaY * 0.001));
-        this.engine.invalidate(this);
-      },
-      { passive: false },
-    );
+    el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     el.addEventListener('keydown', (e) => this.handleKey(e));
     el.addEventListener('blur', () => {
       if (this.focusItem === null) return;
@@ -1623,7 +1982,7 @@ export class Chart3D implements Renderable {
 
   /** Focus ring and tooltip on the keyboard-focused item (projected every frame, the camera may move). */
   private drawFocus(): void {
-    if (this.focusItem === null || document.activeElement !== this.root) return;
+    if (this.focusItem === null || (this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
     const it = this.items[this.focusItem];
     if (!it) return;
     const s = project(this.viewProj, it.pos, this.width, this.height);
@@ -1731,6 +2090,34 @@ function summary3d(o: Chart3DOptions, count: number, f: ReturnType<typeof getFor
     default:
       return `${count} items.`;
   }
+}
+
+function sameMatrix(a: Mat4, b: Mat4): boolean {
+  for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Copies every function in `next` onto the same path in `target` (nested objects and arrays too, e.g.
+ * `xAxis.format`), so handlers stay current without a relayout. Functions that `next` no longer has are
+ * removed, so an old handler stops firing. Data (typed arrays, large arrays) is not walked.
+ * Returns true when any function changed.
+ */
+function syncFunctions(target: unknown, next: unknown, depth: number): boolean {
+  if (depth > 8 || !target || !next || typeof target !== 'object' || typeof next !== 'object') return false;
+  if (ArrayBuffer.isView(target) || ArrayBuffer.isView(next)) return false;
+  if (Array.isArray(target) !== Array.isArray(next)) return false;
+  if (Array.isArray(target) && (target.length > 2000 || target.length !== (next as unknown[]).length)) return false;
+  const t = target as Record<string, unknown>;
+  const n = next as Record<string, unknown>;
+  let changed = false;
+  for (const k of new Set([...Object.keys(t), ...Object.keys(n)])) {
+    if (typeof t[k] === 'function' || typeof n[k] === 'function') {
+      if (t[k] !== n[k]) changed = true;
+      t[k] = n[k];
+    } else if (t[k] !== n[k] && syncFunctions(t[k], n[k], depth + 1)) changed = true;
+  }
+  return changed;
 }
 
 function escapeHtml(s: string): string {

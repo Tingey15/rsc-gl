@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Chart,
@@ -26,6 +26,30 @@ export function lazyPluginNames(o: ChartOptions): string[] {
   if (o.toolbar) names.push('toolbar');
   return names;
 }
+
+/**
+ * Settings of an optional plugin that are fixed when it is created (toolbar items and
+ * placement, the zoom slider). When they change, the plugin is recreated.
+ */
+function lazyPluginConfig(o: ChartOptions, name: string): string {
+  if (name === 'toolbar') {
+    const t = typeof o.toolbar === 'object' ? o.toolbar : {};
+    return JSON.stringify({ items: t.items?.map((i) => (typeof i === 'string' ? i : [i.id, i.label, i.icon ?? ''])), visibility: t.visibility, position: t.position });
+  }
+  if (name === 'zoom') {
+    const objs = (o.xAxis ?? []).map((a) => a.zoom).filter((z) => typeof z === 'object');
+    return JSON.stringify([objs.some((z) => z.slider), objs[0]?.wheel, objs[0]?.pinch]);
+  }
+  return '';
+}
+
+/** Removes a plugin from a live chart (destroying it) and re-runs layout. */
+function detachPlugin(c: Chart, p: ChartPlugin): void {
+  if (c.plugins.includes(p)) c.removePlugin(p.name);
+}
+
+const typesKey = (defs: readonly SeriesDefinition<any>[]) => [...new Set(defs.map((d) => d.type))].sort().join(',');
+const pluginNames = (list: readonly ChartPlugin[] | undefined) => (list ? list.map((p) => p.name).join(',') : null);
 
 /**
  * Plugins implied by the options, created eagerly: reference lines always,
@@ -65,7 +89,9 @@ export interface ChartSlots {
 
 export type ChartSlotProps = { [K in keyof ChartSlots]?: Record<string, unknown> };
 import { ChartInstanceContext, useEngineOptions } from './context';
+import { useChartGroupContext, withGroup } from './group';
 import { optionsEqual } from './equal';
+import { useIsomorphicLayoutEffect } from './layout-effect';
 
 export interface ChartHandle {
   /** Copies a PNG of the chart to the clipboard. */
@@ -76,6 +102,10 @@ export interface ChartHandle {
   getBase64Png(): Promise<string>;
   /** Vector SVG document of the chart. */
   getSvg(): Promise<string>;
+  /** Vector PDF of the chart. */
+  getPdf(): Promise<Uint8Array>;
+  /** Downloads a vector PDF. */
+  downloadPdf(fileName?: string): Promise<void>;
   exportAsImage(options?: { type?: 'image/png' | 'image/jpeg' | 'image/webp'; quality?: number; fileName?: string }): Promise<void>;
   /** Underlying engine chart. */
   readonly chart: Chart | null;
@@ -85,8 +115,13 @@ export type ChartSize = number | `${number}%` | 'auto';
 
 export interface GLChartProps {
   options: ChartOptions;
+  /** Series types the options use. Types added later (a mark rendered conditionally) are registered on the live chart. */
   seriesTypes: SeriesDefinition<any>[];
-  /** Chart plugins. Defaults to the plugins implied by the options (see `autoPlugins`). */
+  /**
+   * Chart plugins (default: reference lines; the optional plugins the options ask for load on demand).
+   * Compared by plugin name: plugins with a new name are added to the live chart, and ones whose
+   * name is gone are removed. A plugin keeps the instance it was added with.
+   */
   plugins?: ChartPlugin[];
   width?: ChartSize;
   height?: ChartSize;
@@ -121,21 +156,33 @@ const toCss = (v: ChartSize | undefined, fallback: string) => (v === undefined |
  * the children API and the props API) render through this.
  */
 export const GLChart = /*#__PURE__*/ forwardRef<ChartHandle, GLChartProps>(function GLChart(props, ref) {
-  const { seriesTypes, width, height, className, style, overlay, onReady, onBackend, dataTestId, slots, slotProps } = props;
+  const { width, height, className, style, overlay, dataTestId, slots, slotProps } = props;
   const TooltipSlot = slots?.tooltip;
   const renderTooltip = props.renderTooltip ?? (TooltipSlot ? (ctx: TooltipContext) => <TooltipSlot context={ctx} {...(slotProps?.tooltip ?? {})} /> : undefined);
+  // Charts inside a <ChartGroup> are linked (their own syncId wins).
+  const group = useChartGroupContext();
+  const given = withGroup(props.options, group);
   // Slots replace built-in chrome, so turn the built-in versions off.
   const options: ChartOptions =
     slots?.legend || slots?.loadingOverlay || slots?.noDataOverlay
-      ? { ...props.options, legend: slots.legend ? false : props.options.legend, loading: slots.loadingOverlay ? false : props.options.loading, noDataText: slots.noDataOverlay ? '' : props.options.noDataText }
-      : props.options;
+      ? { ...given, legend: slots.legend ? false : given.legend, loading: slots.loadingOverlay ? false : given.loading, noDataText: slots.noDataOverlay ? '' : given.noDataText }
+      : given;
   const [legendState, setLegendState] = useState<{ items: LegendEntry[]; hidden: string[] }>({ items: [], hidden: [] });
   const [hydrated, setHydrated] = useState(!props.serverSvg);
   const [svgGone, setSvgGone] = useState(!props.serverSvg);
   const [empty, setEmpty] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
+  /** Options last given to the chart, before `withoutEntrance` (hydration) wrapped them. */
   const applied = useRef<ChartOptions | null>(null);
+  /** True from mount until the first frame while taking over server-rendered SVG: no entrance animation. */
+  const hydrating = useRef(!!props.serverSvg);
+  /** Series type names registered on the chart. */
+  const registered = useRef('');
+  /** Plugins created from the `plugins` prop (or the default list), by name. */
+  const propPlugins = useRef(new Map<string, ChartPlugin>());
+  /** Optional plugins created on demand, with the settings they were built from. */
+  const lazyPlugins = useRef(new Map<string, { plugin: ChartPlugin; config: string }>());
   const engineOpts = useEngineOptions();
   const [chart, setChart] = useState<Chart | null>(null);
   const [tip, setTip] = useState<TooltipContext | null>(null);
@@ -146,19 +193,28 @@ export const GLChart = /*#__PURE__*/ forwardRef<ChartHandle, GLChartProps>(funct
     ? { ...options, tooltip: { ...(typeof options.tooltip === 'object' ? options.tooltip : {}), customContent: true } }
     : options;
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!host.current) return;
     const engine = RenderEngine.get(engineOpts);
-    const initial = latest.current.serverSvg ? withoutEntrance(effectiveOptions) : effectiveOptions;
-    const c = new Chart(host.current, initial, { series: latest.current.seriesTypes, engine, plugins: latest.current.plugins ? [...latest.current.plugins] : [referenceLinesPlugin()] });
-    if (latest.current.serverSvg) {
-      const off = c.on('render', () => {
-        off();
+    // Options are read once here; later changes reach the chart through setOptions in the effect below.
+    const initial = hydrating.current ? withoutEntrance(effectiveOptions) : effectiveOptions;
+    const plugins = latest.current.plugins ? [...latest.current.plugins] : [referenceLinesPlugin()];
+    const c = new Chart(host.current, initial, { series: latest.current.seriesTypes, engine, plugins });
+    let offHydrate: (() => void) | null = null;
+    if (hydrating.current) {
+      offHydrate = c.on('render', () => {
+        offHydrate?.();
+        offHydrate = null;
+        // From now on options are applied as given (entrance included for later remounts of data).
+        hydrating.current = false;
         setHydrated(true);
         setTimeout(() => setSvgGone(true), 200);
       });
     }
-    applied.current = initial;
+    applied.current = effectiveOptions;
+    registered.current = typesKey(latest.current.seriesTypes);
+    propPlugins.current = new Map(plugins.map((p) => [p.name, p]));
+    lazyPlugins.current = new Map();
     chartRef.current = c;
     setChart(c);
     const offTip = c.on('tooltip', (t) => setTip(t));
@@ -169,43 +225,91 @@ export const GLChart = /*#__PURE__*/ forwardRef<ChartHandle, GLChartProps>(funct
       setEmpty(c.resolvedSeries.every((s) => s.points.length === 0 && !(s.options as { positions?: unknown }).positions));
     });
     return () => {
+      offHydrate?.();
       offLayout();
       offTip();
       offBackend();
       offReady();
       c.destroy();
       chartRef.current = null;
+      applied.current = null;
       setChart(null);
     };
-    // Series types are fixed per chart component; engine changes recreate the chart.
+    // Later option, series-type and plugin changes reach the chart through the effects below; engine changes recreate it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engineOpts]);
 
-  // Optional plugins arrive in a separate chunk the first time options need them.
-  const lazyKey = lazyPluginNames(effectiveOptions).join(',');
+  // Plugins passed after mount: compared by name (new names added, missing names removed).
+  const pluginKey = pluginNames(props.plugins);
   useEffect(() => {
     const c = chart;
-    if (!c || !lazyKey) return;
-    const missing = lazyKey.split(',').filter((n) => !c.plugins.some((p) => p.name === n));
-    if (!missing.length) return;
+    if (!c) return;
+    const list = latest.current.plugins ?? [referenceLinesPlugin()];
+    const names = new Set(list.map((p) => p.name));
+    for (const [name, p] of propPlugins.current)
+      if (!names.has(name)) {
+        propPlugins.current.delete(name);
+        detachPlugin(c, p);
+      }
+    for (const p of list) {
+      if (c.plugins.some((x) => x.name === p.name)) continue;
+      propPlugins.current.set(p.name, p);
+      c.addPlugin(p);
+    }
+  }, [chart, pluginKey]);
+
+  // Optional plugins arrive in a separate chunk the first time options need them. Settings fixed at creation
+  // (toolbar items, zoom slider) recreate the plugin when they change; plugins the options no longer ask for go.
+  const lazyKey = lazyPluginNames(effectiveOptions).join(',');
+  const lazyConfig = JSON.stringify(['toolbar', 'zoom'].map((n) => lazyPluginConfig(props.options, n)));
+  useEffect(() => {
+    const c = chart;
+    if (!c) return;
+    const wanted = lazyKey ? lazyKey.split(',') : [];
+    const made = lazyPlugins.current;
+    for (const [name, entry] of made)
+      if (!wanted.includes(name)) {
+        made.delete(name);
+        detachPlugin(c, entry.plugin);
+      }
+    const todo = wanted.filter((n) => {
+      const entry = made.get(n);
+      return entry ? entry.config !== lazyPluginConfig(latest.current.options, n) : !c.plugins.some((p) => p.name === n);
+    });
+    if (!todo.length) return;
     let cancelled = false;
     import('./lazy-plugins').then((m) => {
-      if (cancelled) return;
+      if (cancelled || chartRef.current !== c) return;
       const o = latest.current.options;
       m.trackOptions(o, () => c.getOptions());
-      for (const p of m.createLazyPlugins(o, missing)) c.addPlugin(p);
+      for (const p of m.createLazyPlugins(o, todo)) {
+        const prev = made.get(p.name);
+        if (prev && c.plugins.includes(prev.plugin)) c.removePlugin(prev.plugin.name);
+        else prev?.plugin.destroy?.();
+        made.set(p.name, { plugin: p, config: lazyPluginConfig(o, p.name) });
+        c.addPlugin(p);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [chart, lazyKey]);
+  }, [chart, lazyKey, lazyConfig]);
 
   useEffect(() => {
     const c = chartRef.current;
     if (!c) return;
+    // Series types added after mount (e.g. `{x ? <Bar/> : <Line/>}`) are registered before the options that use them.
+    const types = typesKey(props.seriesTypes);
+    if (types !== registered.current) {
+      registered.current = types;
+      c.registerSeries(props.seriesTypes);
+    }
+    // While taking over server-rendered SVG, every update stays without an entrance until the first frame.
+    const next = hydrating.current ? withoutEntrance(effectiveOptions) : effectiveOptions;
     if (applied.current && optionsEqual(applied.current, effectiveOptions)) {
-      c.updateOptionsQuietly(effectiveOptions);
+      c.updateOptionsQuietly(next);
     } else {
-      c.setOptions(effectiveOptions);
+      c.setOptions(next);
     }
     applied.current = effectiveOptions;
   });
@@ -237,6 +341,16 @@ export const GLChart = /*#__PURE__*/ forwardRef<ChartHandle, GLChartProps>(funct
         const c = chartRef.current;
         if (!c) throw new Error('Chart not ready');
         return c.toSVG();
+      },
+      async getPdf() {
+        const c = chartRef.current;
+        if (!c) throw new Error('Chart not ready');
+        return c.toPDF();
+      },
+      async downloadPdf(fileName?: string) {
+        const c = chartRef.current;
+        if (!c) throw new Error('Chart not ready');
+        await c.downloadPdf(fileName);
       },
       async exportAsImage(o) {
         const c = chartRef.current;

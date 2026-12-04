@@ -2,6 +2,7 @@ import { createDevice, type GpuBackend, type GpuDevice, type GpuSurface } from '
 import { resolveTransition } from '../animation/easing';
 import { buildScene, type Scene } from '../chart/scene';
 import { drawAxes } from '../components/axes';
+import { appendToSeries } from '../data/append';
 import { getFormatter, type Formatter } from '../format/format';
 import type { FrameState, MarkItem } from '../marks/instance-mark';
 import { RectMark, type RectAttrs } from '../marks/rect-mark';
@@ -10,6 +11,7 @@ import { formatSeriesValue } from '../series/format-value';
 import type { LayoutContext, SeriesDefinition, SeriesRenderer } from '../series/types';
 import { resolveColor, rgbaToCss, withAlpha } from '../theme/colors';
 import { getTheme, type ChartTheme } from '../theme/theme';
+import { withPatterns } from '../marks/pattern';
 import type { ChartOptions } from '../types';
 import type { FromWorker, ToWorker } from './protocol';
 
@@ -29,14 +31,25 @@ export interface ChartWorkerConfig {
 export interface WorkerChartApi {
   getOptions(): ChartOptions;
   setOptions(options: ChartOptions, animate?: boolean): void;
-  /** Appends values to a series (keeps the last `maxPoints`). */
-  appendData(seriesIndex: number, values: unknown[], maxPoints?: number): void;
+  /**
+   * Appends values to a series (keeps the last `maxPoints`); for scatter `positions`, interleaved x, y
+   * values; for a line with typed-array `columns`, the new y values (one array per column when `y` is a
+   * list) with the new x values in `x`. Typed arrays stream through a ring buffer.
+   */
+  appendData(seriesIndex: number, values: unknown[], maxPoints?: number, x?: unknown[]): void;
 }
 
 type Ctx2D = OffscreenCanvasRenderingContext2D;
 
-const raf: (cb: (t: number) => void) => void =
-  typeof requestAnimationFrame !== 'undefined' ? (cb) => requestAnimationFrame(cb) : (cb) => setTimeout(() => cb(performance.now()), 16);
+/** Frame scheduler: requestAnimationFrame where the worker has it, else a 16 ms timer. Returns a cancel function. */
+const raf = (cb: (t: number) => void): (() => void) => {
+  if (typeof requestAnimationFrame !== 'undefined') {
+    const id = requestAnimationFrame(cb);
+    return () => cancelAnimationFrame(id);
+  }
+  const id = setTimeout(() => cb(performance.now()), 16);
+  return () => clearTimeout(id);
+};
 
 class WorkerRuntime implements WorkerChartApi {
   private device: GpuDevice | null = null;
@@ -53,7 +66,9 @@ class WorkerRuntime implements WorkerChartApi {
   private titleH = 0;
   private legendH = 0;
   private first = true;
-  private scheduled = false;
+  /** Cancels the pending frame (null when none is scheduled). */
+  private cancelFrame: (() => void) | null = null;
+  private disposed = false;
   private highlight: [number, number, number, number] = [-1, -1, 1, 0];
   private frames = 0;
   private fpsWindow = 0;
@@ -72,8 +87,19 @@ class WorkerRuntime implements WorkerChartApi {
     this.out = canvas.getContext('2d') as Ctx2D;
   }
 
+  /** True once `dispose` ran. */
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   async start(backends: GpuBackend[], prefer?: 'webgpu' | 'webgl2'): Promise<void> {
-    this.device = await createDevice({ backends, prefer });
+    const device = await createDevice({ backends, prefer });
+    if (this.disposed) {
+      // Disposed while the device was being created: nothing else will release it.
+      device.destroy();
+      return;
+    }
+    this.device = device;
     this.surface = this.device.createSurface(this.gpuCanvas);
     this.grid = new RectMark(this.device);
     this.post({ type: 'ready', backend: this.device.type });
@@ -89,11 +115,10 @@ class WorkerRuntime implements WorkerChartApi {
     this.relayout(animate);
   }
 
-  appendData(seriesIndex: number, values: unknown[], maxPoints = Infinity): void {
-    const s = this.options.series[seriesIndex] as { data?: unknown[] } | undefined;
+  appendData(seriesIndex: number, values: unknown[], maxPoints = Infinity, x?: unknown[]): void {
+    const s = this.options.series[seriesIndex] as Parameters<typeof appendToSeries>[0] | undefined;
     if (!s) return;
-    const merged = [...(s.data ?? []), ...values];
-    s.data = merged.slice(Math.max(0, merged.length - maxPoints));
+    appendToSeries(s, values, x, maxPoints);
     this.relayout(false);
   }
 
@@ -110,10 +135,10 @@ class WorkerRuntime implements WorkerChartApi {
   };
 
   private relayout(animate: boolean): void {
-    if (!this.device || this.width <= 0 || this.height <= 0) return;
+    if (this.disposed || !this.device || this.width <= 0 || this.height <= 0) return;
     const o = this.options;
     const now = performance.now();
-    this.theme = getTheme(o.colorScheme ?? 'light', o.theme);
+    this.theme = withPatterns(getTheme(o.colorScheme ?? 'light', o.theme), o.patterns);
     this.formatter = getFormatter(o.locale);
     const title = typeof o.title === 'string' ? o.title : o.title?.text;
     this.titleH = title ? 28 : 0;
@@ -182,7 +207,7 @@ class WorkerRuntime implements WorkerChartApi {
 
   pointer(x: number, y: number): void {
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || this.disposed) return;
     const py = y - this.titleH;
     let best: ReturnType<SeriesRenderer['hitTest']> = null;
     const now = performance.now();
@@ -210,16 +235,16 @@ class WorkerRuntime implements WorkerChartApi {
   }
 
   private schedule(): void {
-    if (this.scheduled) return;
-    this.scheduled = true;
-    raf((t) => {
-      this.scheduled = false;
+    if (this.cancelFrame || this.disposed) return;
+    this.cancelFrame = raf((t) => {
+      this.cancelFrame = null;
       if (this.frame(t)) this.schedule();
     });
   }
 
   /** Renders one frame; returns true while animating. */
   private frame(now: number): boolean {
+    if (this.disposed) return false;
     const surface = this.surface;
     const ctx = this.ctx;
     const scene = this.scene;
@@ -302,11 +327,22 @@ class WorkerRuntime implements WorkerChartApi {
     return animating;
   }
 
+  /** Stops the frame loop and releases every GPU resource, the device included. Safe before `start` resolves. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.cancelFrame?.();
+    this.cancelFrame = null;
     for (const r of this.renderers.values()) r.destroy();
     this.renderers.clear();
     this.grid?.destroy();
+    this.grid = null;
     this.surface?.destroy();
+    this.surface = null;
+    this.device?.destroy();
+    this.device = null;
+    this.scene = null;
+    this.ctx = null;
   }
 }
 
@@ -330,12 +366,20 @@ export function startChartWorker(config: ChartWorkerConfig): void {
   scope.onmessage = (e) => {
     const m = e.data;
     switch (m.type) {
-      case 'init':
-        rt = new WorkerRuntime(m.canvas, m.width, m.height, m.dpr, m.options, config, post);
-        rt.start(config.backends, m.prefer)
-          .then(() => config.setup?.(rt!))
-          .catch((err) => post({ type: 'error', message: (err as Error).message }));
+      case 'init': {
+        rt?.dispose();
+        const runtime = new WorkerRuntime(m.canvas, m.width, m.height, m.dpr, m.options, config, post);
+        rt = runtime;
+        runtime
+          .start(config.backends, m.prefer)
+          .then(() => {
+            if (!runtime.isDisposed) config.setup?.(runtime);
+          })
+          .catch((err) => {
+            if (!runtime.isDisposed) post({ type: 'error', message: (err as Error).message });
+          });
         break;
+      }
       case 'options':
         rt?.setOptions(m.options, m.animate ?? true);
         break;
@@ -349,7 +393,7 @@ export function startChartWorker(config: ChartWorkerConfig): void {
         rt?.leave();
         break;
       case 'append':
-        rt?.appendData(m.seriesIndex, m.values, m.maxPoints);
+        rt?.appendData(m.seriesIndex, m.values, m.maxPoints, m.x);
         break;
       case 'dispose':
         rt?.dispose();

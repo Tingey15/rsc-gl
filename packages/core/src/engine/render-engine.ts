@@ -5,9 +5,18 @@ import { isVectorDevice } from './vector';
 export interface Renderable {
   /** Renders one frame. Returns true when it needs another frame (animation running). */
   renderFrame(now: number): boolean;
-  /** Called after device loss with the replacement device. */
+  /** Called after device loss with the replacement device (possibly of a different backend type). */
   onDeviceChanged(device: GpuDevice): void;
+  /** Called when no replacement device could be created after a loss. */
+  onDeviceFailed?(error: Error): void;
 }
+
+/** Losses of one backend within this window count towards switching to the next backend. */
+const LOSS_WINDOW_MS = 30_000;
+/** Losses within the window after which the engine stops using that backend (when another one is available). */
+const MAX_LOSSES = 3;
+/** Attempts to create a replacement device before giving up. */
+const MAX_RECOVERY_ATTEMPTS = 4;
 
 export interface RenderEngineOptions {
   backends: GpuBackend[];
@@ -40,6 +49,11 @@ export class RenderEngine {
 
   private devicePromise: Promise<GpuDevice> | null = null;
   private device: GpuDevice | null = null;
+  /** Times of recent device losses (see LOSS_WINDOW_MS). */
+  private losses: number[] = [];
+  /** Backends dropped after repeated losses; later devices use the remaining ones. */
+  private readonly excluded = new Set<BackendType>();
+  private recovering = false;
   private readonly members = new Set<Renderable>();
   private readonly dirty = new Set<Renderable>();
   private raf = 0;
@@ -54,8 +68,9 @@ export class RenderEngine {
   getDevice(): Promise<GpuDevice> {
     if (this.device && !this.device.lost) return Promise.resolve(this.device);
     if (!this.devicePromise) {
+      const backends = this.options.backends.filter((b) => !this.excluded.has(b.type));
       this.devicePromise = createDevice({
-        backends: this.options.backends,
+        backends: backends.length ? backends : this.options.backends,
         prefer: this.options.prefer,
         antialias: this.options.antialias,
       }).then((device) => {
@@ -85,15 +100,54 @@ export class RenderEngine {
   }
 
   private handleLoss(reason: string): void {
-    console.warn(`[rsc-gl] GPU device lost (${reason}); recreating`);
+    const lostType = this.device?.type;
     this.device = null;
     this.devicePromise = null;
-    this.getDevice().then((device) => {
-      for (const m of this.members) {
-        m.onDeviceChanged(device);
-        this.invalidate(m);
-      }
-    });
+    const now = Date.now();
+    this.losses = this.losses.filter((t) => now - t < LOSS_WINDOW_MS);
+    this.losses.push(now);
+    // A backend that keeps losing its device (driver crash, broken adapter) is dropped for the next one.
+    const alternative = this.options.backends.some((b) => b.type !== lostType && !this.excluded.has(b.type));
+    if (lostType && this.losses.length >= MAX_LOSSES && alternative) {
+      this.excluded.add(lostType);
+      this.losses = [];
+      console.warn(`[rsc-gl] GPU device lost (${reason}); ${lostType} failed ${MAX_LOSSES} times, switching backend`);
+    } else {
+      console.warn(`[rsc-gl] GPU device lost (${reason}); recreating`);
+    }
+    this.recover(0);
+  }
+
+  /** Creates a replacement device with backoff and hands it to every member. */
+  private recover(attempt: number): void {
+    if (this.recovering) return;
+    this.recovering = true;
+    // Back off on repeated losses so a crashing driver is not hammered.
+    const delay = attempt === 0 && this.losses.length <= 1 ? 0 : Math.min(4000, 100 * 2 ** (attempt + this.losses.length - 1));
+    setTimeout(() => {
+      this.getDevice().then(
+        (device) => {
+          this.recovering = false;
+          for (const m of this.members) {
+            try {
+              m.onDeviceChanged(device);
+              this.invalidate(m);
+            } catch (e) {
+              console.error('[rsc-gl] a chart could not move to the new GPU device', e);
+            }
+          }
+        },
+        (error: Error) => {
+          this.recovering = false;
+          if (attempt + 1 < MAX_RECOVERY_ATTEMPTS) {
+            this.recover(attempt + 1);
+            return;
+          }
+          console.error('[rsc-gl] could not recreate a GPU device', error);
+          for (const m of this.members) m.onDeviceFailed?.(error);
+        },
+      );
+    }, delay);
   }
 
   add(member: Renderable): void {

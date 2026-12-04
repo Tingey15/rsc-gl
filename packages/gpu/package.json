@@ -2,17 +2,59 @@
   "name": "@rsc-gl/gpu",
   "version": "0.1.0",
   "description": "Thin GPU hardware abstraction over WebGPU and WebGL2 used by the charting engine.",
+  "keywords": [
+    "webgpu",
+    "webgl2",
+    "gpu",
+    "graphics",
+    "shaders",
+    "charts"
+  ],
+  "homepage": "https://tingey15.github.io/rsc-gl/",
+  "bugs": {
+    "url": "https://github.com/Tingey15/rsc-gl/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tingey15/rsc-gl.git",
+    "directory": "packages/gpu"
+  },
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "@rsc-gl/source": "./src/index.ts", "default": "./dist/index.js" },
-    "./webgl2": { "types": "./dist/webgl2/index.d.ts", "@rsc-gl/source": "./src/webgl2/index.ts", "default": "./dist/webgl2/index.js" },
-    "./webgpu": { "types": "./dist/webgpu/index.d.ts", "@rsc-gl/source": "./src/webgpu/index.ts", "default": "./dist/webgpu/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@rsc-gl/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./webgl2": {
+      "types": "./dist/webgl2/index.d.ts",
+      "@rsc-gl/source": "./src/webgl2/index.ts",
+      "default": "./dist/webgl2/index.js"
+    },
+    "./webgpu": {
+      "types": "./dist/webgpu/index.d.ts",
+      "@rsc-gl/source": "./src/webgpu/index.ts",
+      "default": "./dist/webgpu/index.js"
+    },
+    "./package.json": "./package.json"
   },
-  "files": ["dist", "src"],
+  "files": [
+    "dist",
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.map"
+  ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b && node ../../scripts/fix-dist-imports.mjs",
+    "prepack": "node ../../scripts/pack-manifest.mjs clean && npm run build && node ../../scripts/pack-manifest.mjs prepack",
+    "postpack": "node ../../scripts/pack-manifest.mjs postpack"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

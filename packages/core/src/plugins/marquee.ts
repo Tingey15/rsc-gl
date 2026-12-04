@@ -2,12 +2,14 @@ import type { GpuDevice, RenderPass } from '@rsc-gl/gpu';
 import type { Chart } from '../chart/chart';
 import type { ChartPlugin, PlotPoint } from '../chart/plugin';
 import { fitText } from '../components/fit-text';
+import { injectCss } from '../components/styles';
+import { messagesOf } from '../i18n/messages';
 import type { LayoutContext, ResolvedAxis as AxisLayout, ResolvedSeries, SeriesPoint } from '../series/types';
 import type { FrameState } from '../marks/instance-mark';
 import { RectMark } from '../marks/rect-mark';
 import { formatSeriesValue } from '../series/format-value';
 import { isOrdinal, type DomainValue } from '../scales/scales';
-import { resolveColor, rgbaToCss, withAlpha } from '../theme/colors';
+import { readableTextOn, resolveColor, rgbaToCss, withAlpha } from '../theme/colors';
 import type { ColorInput, Datum } from '../types';
 
 export interface MarqueeSelection {
@@ -119,7 +121,10 @@ export interface MarqueeOptions {
   minSize?: number;
   /** A "Reset zoom" chip while zoomed by the marquee. Default true. */
   resetButton?: boolean;
-  /** Called on every change (start, move, release, clear). */
+  /**
+   * Called on every change (start, move, release, clear). With this callback (or a `marquee` chart
+   * listener, or `compare`) the selection is computed on every move; without, only on release.
+   */
   onMarquee?: (state: MarqueeState | null) => void;
   /** Called when a drag finishes, with the selection (null when cleared). */
   onMarqueeEnd?: (selection: MarqueeSelection | null) => void;
@@ -263,13 +268,22 @@ export function compareSelection(chart: Chart, selection: MarqueeSelection | nul
   }
   if (!out.length || !spanFrom || !spanTo) return null;
   const extremes = options.between === 'extremes';
-  const words = out.map((c) => {
-    const how = c.direction === 'flat' ? 'unchanged' : `${c.direction} ${c.text.change.replace(/^[+−]/, '')}${c.text.percent ? ` (${c.text.percent})` : ''}`;
-    // Lowest and highest points fall on their own dates: name them.
-    return extremes ? `${c.label} ${how}, from ${c.text.from} on ${c.text.fromX} to ${c.text.to} on ${c.text.toX}.` : `${c.label} ${how}, from ${c.text.from} to ${c.text.to}.`;
-  });
+  const m = messagesOf(chart);
+  const words = out.map((c) =>
+    m.comparisonSeries({
+      series: c.label,
+      direction: c.direction,
+      change: c.text.change.replace(/^[+−]/, ''),
+      percent: c.text.percent,
+      from: c.text.from,
+      to: c.text.to,
+      // Lowest and highest points fall on their own dates: name them.
+      fromX: extremes ? c.text.fromX : undefined,
+      toX: extremes ? c.text.toX : undefined,
+    }),
+  );
   const span = { from: spanFrom.text, to: spanTo.text };
-  return { x: selection.x, span, series: out, text: `${span.from} to ${span.to}. ${words.join(' ')}` };
+  return { x: selection.x, span, series: out, text: m.comparison({ from: span.from, to: span.to, series: words }) };
 }
 
 /** Index-to-point lookup per series points array, built once (grouped data has row indexes, not array positions). */
@@ -293,14 +307,13 @@ function categoryAxis(ctx: LayoutContext, s: ResolvedSeries): AxisLayout | undef
 const GOOD = { light: '#15803d', dark: '#4ade80' };
 const BAD = { light: '#c62839', dark: '#f87171' };
 
-let styled = false;
-function injectMarqueeStyles(doc: Document): void {
-  if (styled) return;
-  styled = true;
-  const st = doc.createElement('style');
-  st.textContent = `.rgl-marquee-reset{position:absolute;z-index:4;all:unset;position:absolute;cursor:pointer;font:600 11px var(--rgl-font);padding:3px 9px;border-radius:999px;background:var(--rgl-tooltip-bg);color:var(--rgl-text);border:1px solid var(--rgl-tooltip-border);box-shadow:0 2px 8px rgba(0,0,0,.12)}
-.rgl-marquee-reset:hover{background:var(--rgl-hover)}.rgl-marquee-reset:focus-visible{outline:2px solid var(--rgl-focus)}`;
-  doc.head.appendChild(st);
+const MARQUEE_CSS = `.rgl-marquee-reset{position:absolute;z-index:4;all:unset;position:absolute;cursor:pointer;font:600 11px var(--rgl-font);padding:3px 9px;border-radius:999px;background:var(--rgl-tooltip-bg);color:var(--rgl-text);border:1px solid var(--rgl-tooltip-border);box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.rgl-marquee-reset:hover{background:var(--rgl-hover)}.rgl-marquee-reset:focus-visible{outline:2px solid var(--rgl-focus)}
+@media (forced-colors: active){.rgl-marquee-reset{border:1px solid ButtonText}}`;
+
+/** Adds the reset chip's styles to the chart's document or shadow root (once per root). */
+function injectMarqueeStyles(chart: Chart): void {
+  injectCss(chart.root, 'marquee', MARQUEE_CSS, chart.getOptions().nonce);
 }
 
 /**
@@ -309,7 +322,13 @@ function injectMarqueeStyles(doc: Document): void {
  * chip return to the full view. With `action: 'select'` the selection stays
  * and reports the items it covers.
  */
-export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
+/** The marquee plugin, with a method that drops its selection. */
+export interface MarqueePlugin extends ChartPlugin {
+  /** Clears the kept selection (and the chart's brush in its linked group); true when there was one. Same as `chart.clearMarquee()`. */
+  clearMarquee(): boolean;
+}
+
+export function marqueePlugin(options: MarqueePluginOptions = {}): MarqueePlugin {
   let chart: Chart | null = null;
   let start: PlotPoint | null = null;
   let current: PlotPoint | null = null;
@@ -399,6 +418,24 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       if (s.hidden) continue;
       const toPx = projector(ctx, s);
       if (!toPx) continue;
+      // Typed-array scatter series keep their points in interleaved [x0, y0, x1, y1, …] positions (no
+      // `points`): mapped as the scatter renderer maps them, straight through the series' axes.
+      const pos = (s.options as { positions?: Float32Array | Float64Array }).positions;
+      if (pos) {
+        const sx = ctx.xAxis(s.xAxisId)!.scale;
+        const sy = ctx.yAxis(s.yAxisId)!.scale;
+        const x0 = r.x;
+        const x1 = r.x + r.width;
+        const y0 = r.y;
+        const y1 = r.y + r.height;
+        for (let i = 0; i + 1 < pos.length; i += 2) {
+          const px = sx.map(pos[i]);
+          if (!(px >= x0 && px <= x1)) continue;
+          const py = sy.map(pos[i + 1]);
+          if (py >= y0 && py <= y1) items.push({ seriesId: s.id, dataIndex: i >> 1, x: pos[i], y: pos[i + 1] });
+        }
+        continue;
+      }
       for (const p of s.points) {
         const q = toPx(p);
         if (q && q.x >= r.x && q.x <= r.x + r.width && q.y >= r.y && q.y <= r.y + r.height) items.push({ seriesId: s.id, dataIndex: p.index, datum: p.datum, x: p.x, y: p.y });
@@ -420,6 +457,18 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     const co = compareOpts();
     comparison = known ? known.comparison : co && chart ? compareSelection(chart, selection, co) : null;
     return { start, current, active, selection, comparison };
+  };
+  /**
+   * True when something follows the drag live: an `onMarquee` callback, `chart.on('marquee')` listeners,
+   * or the compare badge (it shows the comparison while dragging).
+   */
+  const watched = (): boolean => {
+    if (options.onMarquee || compareOpts()) return true;
+    if (!chart) return false;
+    // Linked charts show the brush while it is dragged.
+    if (chart.syncGroup && chart.getOptions().syncSelection !== false) return true;
+    // Stand-in hosts (tests, custom renderers) may not have listeners at all.
+    return chart.hasListeners?.('marquee') ?? false;
   };
   /** Tells listeners. `final` is what `onCompare` gets when the selection is gone (the zoom action's last result). */
   const notify = (known?: Parameters<typeof state>[0], final?: MarqueeComparison | null) => {
@@ -492,11 +541,11 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     }
     if (options.resetButton === false) return;
     if (!resetEl) {
-      injectMarqueeStyles(chart.root.ownerDocument);
+      injectMarqueeStyles(chart);
       resetEl = document.createElement('button');
       resetEl.type = 'button';
       resetEl.className = 'rgl-marquee-reset';
-      resetEl.textContent = 'Reset zoom';
+      resetEl.textContent = messagesOf(chart).resetZoom;
       for (const t of ['pointerdown', 'pointermove', 'dblclick'] as const) resetEl.addEventListener(t, (e) => e.stopPropagation());
       resetEl.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -505,6 +554,7 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       chart.plotEl.appendChild(resetEl);
     }
     const p = chart.layoutContext?.plot;
+    if (resetEl.textContent !== messagesOf(chart).resetZoom) resetEl.textContent = messagesOf(chart).resetZoom;
     if (p) {
       resetEl.style.left = `${p.x + 8}px`;
       resetEl.style.top = `${p.y + 8}px`;
@@ -519,6 +569,7 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     if (!ctx || !r) return;
     const theme = c.chartTheme;
     const scheme = theme.scheme;
+    const msg = messagesOf(c);
     const css = (v: ColorInput | undefined, fallback: string) => rgbaToCss(resolveColor(v ?? fallback, scheme));
     const good = css(co.upColor, GOOD[scheme]);
     const bad = css(co.downColor, BAD[scheme]);
@@ -542,8 +593,8 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       // Lowest and highest fall on each series' own dates.
       if (extremes) out.push({ parts: [{ text: `${row.text.fromX} → ${row.text.toX}`, color: theme.mutedTextColor, font: font(500, fs - 1) }], h: fs + 3 });
       const pct = co.percent !== false && row.text.percent ? `  (${row.text.percent})` : '';
-      out.push({ parts: [{ text: `${arrow} ${row.direction === 'flat' ? 'No change' : row.text.change}${pct}`, color: col, font: font(800, fs + 3) }], h: fs + 9 });
-      if (co.stats) out.push({ parts: [{ text: `Low ${row.text.min} · High ${row.text.max} · Avg ${row.text.mean} · ${row.count} pts`, color: theme.mutedTextColor, font: font(500, fs - 1) }], h: fs + 4 });
+      out.push({ parts: [{ text: `${arrow} ${row.direction === 'flat' ? msg.noChange : row.text.change}${pct}`, color: col, font: font(800, fs + 3) }], h: fs + 9 });
+      if (co.stats) out.push({ parts: [{ text: msg.selectionStats({ low: row.text.min, high: row.text.max, mean: row.text.mean, count: ctx.formatter.number(row.count) }), color: theme.mutedTextColor, font: font(500, fs - 1) }], h: fs + 4 });
       return out;
     };
     const many = cmp.series.length > 1;
@@ -561,7 +612,7 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       lines.push(...block);
       used += h;
     }
-    if (cmp.series.length > rows.length && rows.length) lines.push({ parts: [{ text: `+${cmp.series.length - rows.length} more`, color: theme.mutedTextColor, font: font(500, fs - 1) }], h: moreH });
+    if (cmp.series.length > rows.length && rows.length) lines.push({ parts: [{ text: msg.moreSeries(ctx.formatter.number(cmp.series.length - rows.length)), color: theme.mutedTextColor, font: font(500, fs - 1) }], h: moreH });
 
     g.save();
     // Markers: the two compared points joined by a dashed line in the change's color.
@@ -664,6 +715,14 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     attach(c) {
       chart = c;
     },
+    // Horizontal-only selections leave vertical swipes to the page; others need every touch move.
+    touchAction: () => (options.enabled === false || options.modifier === 'shift' ? undefined : modeOf() === 'x' ? 'pan-y' : 'none'),
+    onPointerCancel() {
+      // The browser took the touch (scrolling) or a second finger started a pinch: drop the drag, keep nothing.
+      if (!active) return;
+      active = false;
+      if (clear()) options.onMarqueeEnd?.(null);
+    },
     layout(c) {
       const d = c.gpuDevice;
       if (d && d !== device) {
@@ -700,7 +759,9 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
     onPointerMove(_e, p) {
       if (!active) return false;
       current = p;
-      notify();
+      // The selection (every point tested against the rectangle) is computed live only for someone who
+      // watches the drag: otherwise once, on release.
+      if (watched()) notify();
       chart!.invalidate();
       return options.preventTooltip !== false;
     },
@@ -715,6 +776,8 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
         return true;
       }
       const sel = select();
+      // A selection was dragged out: the click that ends it is not a click on the item under the pointer.
+      chart?.suppressClick?.();
       options.onMarqueeEnd?.(sel);
       const co = compareOpts();
       const result = co && chart ? compareSelection(chart, sel, co) : null;
@@ -736,6 +799,15 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
       if (a) options.onMarqueeEnd?.(null);
       const b = resetZoom();
       return a || b;
+    },
+    clearSelection() {
+      if (active) return false;
+      const had = clear();
+      if (had) options.onMarqueeEnd?.(null);
+      return had;
+    },
+    clearMarquee() {
+      return chart ? chart.clearMarquee() : false;
     },
     onKeyDown(e) {
       if (e.key !== 'Escape') return false;
@@ -780,7 +852,8 @@ export function marqueePlugin(options: MarqueePluginOptions = {}): ChartPlugin {
         g.beginPath();
         g.roundRect(bx, y - h / 2, w, h, 4);
         g.fill();
-        g.fillStyle = '#ffffff';
+        // Text that keeps 4.5:1 on the badge (white on the light theme's accent, near-black on the dark one's).
+        g.fillStyle = readableTextOn(accent);
         g.textAlign = 'center';
         g.textBaseline = 'middle';
         g.fillText(text, bx + w / 2, y + 0.5);

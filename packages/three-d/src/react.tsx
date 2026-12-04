@@ -3,19 +3,41 @@ import { RenderEngine } from '@rsc-gl/core';
 import { useEngineOptions } from '@rsc-gl/react';
 import { Chart3D, type Bar3DOptions, type Chart3DOptions, type Extra3DOptions, type Scatter3DOptions, type Surface3DOptions } from './chart3d';
 
-const fnIds = new WeakMap<object, number>();
-let fnCounter = 0;
-function fnId(f: object): number {
-  let id = fnIds.get(f);
-  if (id === undefined) {
-    id = ++fnCounter;
-    fnIds.set(f, id);
-  }
-  return id;
-}
-
-/** Formatters are read at layout (labels, tooltips, the summary); keyed by source so inline arrows don't relayout every render. */
+/** Formatters are read at layout (labels, tooltips, the summary): new code relayouts, a new closure of the same code is synced. */
 const FORMAT_FNS = new Set(['valueFormatter', 'format']);
+/** Arrays longer than this (and typed arrays) are compared by reference only, so big datasets cost nothing per render. */
+const LARGE = 2000;
+
+/**
+ * Structural equality of 3D options, by reference where it matters: typed arrays and large arrays
+ * (GeoJSON features, point clouds) by identity, data functions (surface `values`) by identity,
+ * formatters by source text, callbacks always equal (they are synced without a relayout).
+ */
+export function options3DEqual(a: unknown, b: unknown, key = '', depth = 0): boolean {
+  if (a === b) return true;
+  if (typeof a === 'function' || typeof b === 'function') {
+    if (typeof a !== 'function' || typeof b !== 'function') return false;
+    if (key === 'values') return false;
+    return FORMAT_FNS.has(key) ? String(a) === String(b) : true;
+  }
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return Number.isNaN(a) && Number.isNaN(b);
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) return false;
+  if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  if (depth > 12) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || a.length > LARGE) return false;
+    for (let i = 0; i < a.length; i++) if (!options3DEqual(a[i], b[i], key, depth + 1)) return false;
+    return true;
+  }
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!options3DEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], k, depth + 1)) return false;
+  }
+  return true;
+}
 
 type Common = { width?: number | string; height?: number | string; className?: string; style?: CSSProperties };
 
@@ -25,29 +47,27 @@ function Chart3DHost({ options, width, height, className, style }: Common & { op
   const engineOpts = useEngineOptions();
   const latest = useRef(options);
   latest.current = options;
+  /** The options the chart was last laid out with. */
+  const applied = useRef<Chart3DOptions | null>(null);
   useLayoutEffect(() => {
     if (!host.current) return;
     const c = new Chart3D(host.current, latest.current, RenderEngine.get(engineOpts));
     chart.current = c;
+    applied.current = latest.current;
     return () => {
       c.destroy();
       chart.current = null;
     };
   }, [engineOpts]);
-  // Functions read at layout take part: surface `values` by identity, formatters by source text.
-  // Callbacks do not (see syncCallbacks below).
-  const sig = JSON.stringify(options, (k, v) =>
-    typeof v === 'function' ? (k === 'values' ? `fn#${fnId(v)}` : FORMAT_FNS.has(k) ? `fmt:${String(v)}` : undefined) : v,
-  );
-  const applied = useRef(sig);
+  // Every render: a structural change relays out; otherwise only the callbacks (nested ones too) are handed over.
   useEffect(() => {
-    if (applied.current === sig) return;
-    applied.current = sig;
-    chart.current?.setOptions(latest.current);
-  }, [sig]);
-  // Callbacks are left out of the signature; hand the latest ones over on every render.
-  useEffect(() => {
-    chart.current?.syncCallbacks(options);
+    const c = chart.current;
+    if (!c || applied.current === options) return;
+    if (applied.current && options3DEqual(applied.current, options)) c.syncCallbacks(options);
+    else {
+      c.setOptions(options);
+      applied.current = options;
+    }
   });
   return <div ref={host} className={className} style={{ position: 'relative', width: width ?? '100%', height: height ?? 420, ...style }} />;
 }

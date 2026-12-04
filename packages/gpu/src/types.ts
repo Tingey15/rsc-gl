@@ -60,8 +60,16 @@ export interface GpuTexture {
   readonly width: number;
   readonly height: number;
   write(data: Uint8Array | Uint8ClampedArray, width?: number, height?: number): void;
-  /** Upload directly from a canvas / image source (e.g. a glyph atlas canvas). */
+  /**
+   * Upload directly from a canvas / image source (e.g. a glyph atlas canvas): the
+   * `width` x `height` region at the source's top-left corner. Re-allocates when the size changes.
+   */
   writeFromSource(source: TexImageSource, width: number, height: number): void;
+  /**
+   * Optional: replaces the `width` x `height` region at (`x`, `y`) with tightly packed `data`
+   * (rows of `width` texels) without re-allocating, e.g. the rows a glyph atlas just filled.
+   */
+  writeRegion?(data: Uint8Array | Uint8ClampedArray, x: number, y: number, width: number, height: number): void;
   destroy(): void;
 }
 
@@ -120,13 +128,23 @@ export interface PipelineDescriptor {
   offscreen?: boolean;
 }
 
+/**
+ * A pipeline reference. Devices cache pipelines by descriptor (shader sources and all
+ * render state; the label is ignored), so marks of the same kind share one compiled
+ * program. `destroy` releases this reference; the program is freed once no reference
+ * remains (and on device loss).
+ */
 export interface GpuPipeline {
   readonly id: number;
   readonly descriptor: PipelineDescriptor;
   destroy(): void;
 }
 
-/** A CPU-side packed uniform block bound to a GPU uniform buffer. */
+/**
+ * A CPU-side packed uniform block bound to a GPU uniform buffer. Each draw captures the
+ * values set at the time of the draw, so one block can be drawn several times in a pass
+ * with different values.
+ */
 export interface GpuUniforms {
   readonly layout: UniformLayout;
   set(name: string, value: number | ArrayLike<number>): this;
@@ -224,13 +242,34 @@ export interface DeviceLimits {
   maxInstances: number;
 }
 
+/** Resource counters of a device (diagnostics, tests and benchmarks). */
+export interface DeviceStats {
+  /** `createPipeline` / `getPipeline` calls. Without the cache, each would compile a program. */
+  pipelineRequests: number;
+  /** Programs / render pipelines actually compiled (cache misses, render-state variants included). */
+  pipelinesCompiled: number;
+  /** Distinct pipelines alive in the cache. */
+  pipelinesLive: number;
+  /** Textures and render attachments currently allocated (surface attachments included). */
+  textures: number;
+  /** Approximate bytes of those textures. */
+  textureBytes: number;
+  /** Depth attachments currently allocated (2D charts need none on WebGPU). */
+  depthTextures: number;
+}
+
 export interface GpuDevice {
   readonly type: BackendType;
   readonly limits: DeviceLimits;
   readonly lost: boolean;
   createBuffer(descriptor: BufferDescriptor): GpuBuffer;
   createTexture(descriptor: TextureDescriptor): GpuTexture;
+  /** Returns a reference to a pipeline matching `descriptor`, compiling it only on first use (see {@link GpuPipeline}). */
   createPipeline(descriptor: PipelineDescriptor): GpuPipeline;
+  /** Same as `createPipeline`: named for the cache it goes through. Optional for custom devices. */
+  getPipeline?(descriptor: PipelineDescriptor): GpuPipeline;
+  /** Optional resource counters (the built-in backends provide them). */
+  readonly stats?: Readonly<DeviceStats>;
   createUniforms(layout: UniformLayout): GpuUniforms;
   createSurface(canvas: SurfaceCanvas): GpuSurface;
   createRenderTarget(width: number, height: number): GpuRenderTarget;

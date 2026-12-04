@@ -3,7 +3,8 @@ import { EASING_ID, ease, localProgress, type TransitionOptions } from '../anima
 import { morphSource, type MorphSlot, type MorphSource, type MorphStart } from './morph-source';
 import { hlMatch, NO_HIGHLIGHT, nodesToString, type HighlightState, type SvgNode } from '../svg/nodes';
 import { num } from '../svg/svg';
-import { isVectorDevice } from '../engine/vector';
+import { canPrepareGpu, isVectorDevice } from '../engine/vector';
+import { composeView, IDENTITY_VIEW, type ViewTransform } from './shader-lib';
 
 /** A single instance handed to a mark. `value` holds plain numeric attributes. */
 export interface MarkItem<T> {
@@ -34,6 +35,17 @@ export interface FrameState {
   highlight: [number, number, number, number];
   /** A one-off frame for an export (drawn at the end of running transitions): marks must not change their own state. */
   exporting?: boolean;
+  /**
+   * Zoom / pan view transform for marks positioned in data space (scale x, scale y, translate x, translate y,
+   * in CSS px): the GPU moves the marks while a gesture runs, before the next layout. Identity when absent.
+   */
+  view?: ViewTransform;
+}
+
+/** The view transform a mark draws with: the frame's, after the mark's own `baseView` (if any). */
+export function frameView(frame: FrameState, base: ViewTransform | null): ViewTransform {
+  const v = frame.view ?? IDENTITY_VIEW;
+  return base ? composeView(v, base) : v;
 }
 
 export interface AttributeSpec<T> {
@@ -96,6 +108,11 @@ export abstract class InstanceMark<T> {
   /** True while some item travels a curved path: states are then computed per frame on the CPU. */
   private curved = false;
   opacity = 1;
+  /**
+   * Transform from the pixel positions in the instance buffer to the current layout's pixels. Series that keep
+   * their buffer across a zoom (the typed-array scatter) set it instead of re-uploading; null is identity.
+   */
+  baseView: ViewTransform | null = null;
   private static ids = 0;
   /** Prefix that keeps this mark's vector node keys apart from other marks'. */
   readonly markId = `m${++InstanceMark.ids}`;
@@ -279,6 +296,8 @@ export abstract class InstanceMark<T> {
     this.start = now;
     this.curved = transition.duration > 0 && next.some((l) => l.via);
     this.dirtyBuffer = true;
+    // Request the (shared, cached) pipeline now: programs then compile while layout finishes.
+    if (!this.pipeline && n > 0 && canPrepareGpu(this.device)) this.ensureResources();
   }
 
   private ensureResources(): void {
@@ -340,6 +359,7 @@ export abstract class InstanceMark<T> {
     u.set('resolution', [frame.width, frame.height]);
     u.set('dpr', frame.dpr);
     u.set('opacity', this.opacity);
+    u.set('view', frameView(frame, this.baseView));
     this.setUniforms(u, frame);
     pass.draw({
       pipeline: this.pipeline!,
@@ -370,6 +390,7 @@ export abstract class InstanceMark<T> {
     u.set('resolution', [frame.width, frame.height]);
     u.set('dpr', frame.dpr);
     u.set('opacity', 1);
+    u.set('view', frameView(frame, this.baseView));
     this.setUniforms(u, frame);
     pass.draw({ pipeline: this.pickPipeline, uniforms: u, vertexBuffers: { quad: this.quadBuffer, instance: this.instanceBuffer }, vertexCount: this.vertexCount, instanceCount: instances });
   }

@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-03T20:05:59.345Z",
+ "generatedAt": "2026-12-04T21:05:40.807Z",
  "interfaces": [
   {
    "name": "HighlightScopeOptions",
@@ -210,6 +210,70 @@
      "optional": true,
      "type": "boolean | Partial<TransitionOptions>",
      "doc": ""
+    },
+    {
+     "name": "pattern",
+     "optional": true,
+     "type": "SeriesPatternOption",
+     "doc": "Pattern fill (stripes, dots, crosshatch...) over the fill color of bars, slices, areas and other filled marks: a name, `{ type, color, background, scale, angle }`, or a function picking one per item (null for none). `'none'` keeps the series plain under `patterns: 'auto'`."
+    }
+   ]
+  },
+  {
+   "name": "ErrorBarOptions",
+   "package": "core",
+   "file": "packages/core/src/types.ts",
+   "doc": "Look of error bars (whiskers and caps).",
+   "props": [
+    {
+     "name": "capWidth",
+     "optional": true,
+     "type": "number",
+     "doc": "Cap width in px (0 draws no caps). Default 8 (bars: 40% of the bar, at most 12)."
+    },
+    {
+     "name": "lineWidth",
+     "optional": true,
+     "type": "number",
+     "doc": "Stroke width of the whisker and caps in px. Default 1.5."
+    },
+    {
+     "name": "color",
+     "optional": true,
+     "type": "ColorInput",
+     "doc": "Color. Default: the theme text color on bars, the series color otherwise."
+    },
+    {
+     "name": "opacity",
+     "optional": true,
+     "type": "number",
+     "doc": "Opacity. Default 0.9."
+    }
+   ]
+  },
+  {
+   "name": "ErrorSeriesOptions",
+   "package": "core",
+   "file": "packages/core/src/types.ts",
+   "doc": "Error bars shared by bar, line and scatter series.",
+   "props": [
+    {
+     "name": "errorY",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the y value (see {@link ErrorInput}). Drawn as whiskers with caps for visible series, and shown in tooltips (`12 ± 1.5` or `12 (10 – 15)`), screen reader text and data exports. On bars it applies to vertical bars (horizontal bars use `errorX`); on stacked series it moves with each segment's top."
+    },
+    {
+     "name": "errorX",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the x value: scatter series and horizontal bars."
+    },
+    {
+     "name": "errorBar",
+     "optional": true,
+     "type": "ErrorBarOptions",
+     "doc": "Look of the error bars."
     }
    ]
   },
@@ -217,7 +281,7 @@
    "name": "BarSeriesOptions",
    "package": "core",
    "file": "packages/core/src/types.ts",
-   "extends": "BaseSeriesOptions",
+   "extends": "BaseSeriesOptions, ErrorSeriesOptions",
    "doc": "",
    "props": [
     {
@@ -310,7 +374,7 @@
    "name": "LineSeriesOptions",
    "package": "core",
    "file": "packages/core/src/types.ts",
-   "extends": "BaseSeriesOptions",
+   "extends": "BaseSeriesOptions, ErrorSeriesOptions",
    "doc": "",
    "props": [
     {
@@ -362,6 +426,18 @@
      "doc": ""
     },
     {
+     "name": "stackOffset",
+     "optional": true,
+     "type": "StackOffset",
+     "doc": "Baseline of the stack (see {@link StackOffset}). Series of one stack use the first one set."
+    },
+    {
+     "name": "errorStyle",
+     "optional": true,
+     "type": "'bars' | 'band'",
+     "doc": "How `errorY` is drawn: 'bars' (default) draws whiskers with caps at each point, 'band' a shaded interval around the line (a confidence band). Not drawn for `columns` series."
+    },
+    {
      "name": "showMark",
      "optional": true,
      "type": "boolean | 'start' | 'end' | ((p: { index: number; value: number | null; datum?: Datum }) => boolean)",
@@ -407,7 +483,13 @@
      "name": "sampling",
      "optional": true,
      "type": "'none' | 'auto' | 'lttb' | 'minmax' | 'm4'",
-     "doc": "Downsampling for dense series ('auto' = min-max above 2 points per pixel)."
+     "doc": "Downsampling for dense series ('auto' = min-max above 2 points per pixel). Lines with gaps are sampled per defined run, so gaps stay gaps. With `columns`, sampling works per pixel column over the visible x range; on WebGPU, 'auto' runs the min-max on the GPU (compute shader) once the visible points far outnumber the pixel columns."
+    },
+    {
+     "name": "columns",
+     "optional": true,
+     "type": "LineColumns",
+     "doc": "Typed-array fast path: x and y columns instead of `data` rows. No per-point objects are made for drawing (they are built on first use only, e.g. for the data table or keyboard navigation). `y` may be a list of columns: one series per column, all sharing `x` (several series options may also pass the same `x` array; its bucketing is computed once per layout). `x` must be ascending; non-finite `y` values are gaps. Treat the arrays as immutable: pass new arrays (or use `Chart.appendData`) when values change."
     },
     {
      "name": "metricRanges",
@@ -426,6 +508,32 @@
      "optional": true,
      "type": "LineType[]",
      "doc": ""
+    }
+   ]
+  },
+  {
+   "name": "LineColumns",
+   "package": "core",
+   "file": "packages/core/src/types.ts",
+   "doc": "Columns of a typed-array `line` series (see `LineSeriesOptions.columns`).",
+   "props": [
+    {
+     "name": "x",
+     "optional": false,
+     "type": "Float64Array | Float32Array | number[]",
+     "doc": "Ascending x values (numbers or epoch milliseconds)."
+    },
+    {
+     "name": "y",
+     "optional": false,
+     "type": "Float32Array | Float64Array | number[] | (Float32Array | Float64Array | number[])[]",
+     "doc": "One y column, or one per series (all sharing `x`)."
+    },
+    {
+     "name": "labels",
+     "optional": true,
+     "type": "string[]",
+     "doc": "Series labels when `y` is a list of columns (default: \"{label} 1\", \"{label} 2\", ...)."
     }
    ]
   },
@@ -515,6 +623,12 @@
      "optional": true,
      "type": "string",
      "doc": ""
+    },
+    {
+     "name": "stackOffset",
+     "optional": true,
+     "type": "StackOffset",
+     "doc": "Baseline of the stack (see {@link StackOffset}). Series of one stack use the first one set."
     },
     {
      "name": "metricStart",
@@ -608,7 +722,7 @@
    "name": "ScatterSeriesOptions",
    "package": "core",
    "file": "packages/core/src/types.ts",
-   "extends": "BaseSeriesOptions",
+   "extends": "BaseSeriesOptions, ErrorSeriesOptions",
    "doc": "",
    "props": [
     {
@@ -702,6 +816,12 @@
      "optional": true,
      "type": "ColorInput",
      "doc": ""
+    },
+    {
+     "name": "pattern",
+     "optional": true,
+     "type": "PatternInput",
+     "doc": "This slice's pattern fill (wins over the series' `pattern`)."
     },
     {
      "name": "[key: string]",
@@ -1033,6 +1153,12 @@
      "doc": "Time axes: the label format and the tick interval (one tick per day, week, month, ...)."
     },
     {
+     "name": "timeZone",
+     "optional": true,
+     "type": "string",
+     "doc": "Time axes: the IANA time zone (e.g. 'America/New_York', 'Asia/Kolkata') that ticks fall on and that tick labels, tooltips, screen reader text and data exports show times in. Day ticks land on midnight in that zone and daylight-saving changes give 23- or 25-hour days. Default: local time for `time` axes and UTC for `utc` axes. An unknown name logs one warning and keeps the default."
+    },
+    {
      "name": "categoryGapRatio",
      "optional": true,
      "type": "number",
@@ -1059,8 +1185,8 @@
     {
      "name": "zoom",
      "optional": true,
-     "type": "boolean | { minSpan?: number; maxSpan?: number; slider?: boolean }",
-     "doc": "Enables wheel / drag zoom on this axis (continuous axes)."
+     "type": "boolean | { minSpan?: number; maxSpan?: number; slider?: boolean; wheel?: boolean | 'always' | 'focus'; pinch?: boolean }",
+     "doc": "Enables wheel / drag zoom on this axis (continuous axes). `wheel` and `pinch` are read from the first zooming x axis (see `ZoomPluginOptions`): by default a plain wheel zooms only once the chart has focus."
     },
     {
      "name": "groups",
@@ -1085,6 +1211,38 @@
      "optional": true,
      "type": "'span' | 'summary'",
      "doc": "`span` draws every annotation; `summary` collapses them into one badge."
+    },
+    {
+     "name": "breaks",
+     "optional": true,
+     "type": "AxisBreak[]",
+     "doc": "Broken axis (continuous linear and time axes): ranges of values the axis skips. Each break takes `gap` px (default 12) instead of its share of the axis; the rest of the axis is scaled to fit. Ticks avoid the gaps and the axis draws a zigzag marker at each break. Values inside a break are drawn squeezed into its gap. Zoom windows stay in data units, so a zoomed window keeps the breaks it covers; while a broken axis zooms, every frame lays out (no GPU preview) and a drag pan moves by the window's data span per plot width, so it does not follow the pointer exactly across a break."
+    }
+   ]
+  },
+  {
+   "name": "AxisBreak",
+   "package": "core",
+   "file": "packages/core/src/types.ts",
+   "doc": "A range skipped by a broken axis (see `AxisOptions.breaks`).",
+   "props": [
+    {
+     "name": "from",
+     "optional": false,
+     "type": "number | Date",
+     "doc": "Start of the skipped range (number or date)."
+    },
+    {
+     "name": "to",
+     "optional": false,
+     "type": "number | Date",
+     "doc": "End of the skipped range."
+    },
+    {
+     "name": "gap",
+     "optional": true,
+     "type": "number",
+     "doc": "Pixels the break takes on the axis. Default 12."
     }
    ]
   },
@@ -1443,6 +1601,12 @@
      "doc": "Overrides displayed labels by series id."
     },
     {
+     "name": "labelTitles",
+     "optional": true,
+     "type": "Record<string, string>",
+     "doc": "Full text shown on hover (title attribute) by series id, e.g. when a label in `labels` was shortened."
+    },
+    {
      "name": "hiddenEntries",
      "optional": true,
      "type": "string[]",
@@ -1596,7 +1760,7 @@
      "name": "render",
      "optional": true,
      "type": "(ctx: TooltipContext) => string | HTMLElement | null",
-     "doc": "Plain DOM rendering hook."
+     "doc": "Plain DOM rendering hook. A returned string is inserted as HTML (`innerHTML`), so it must be trusted markup: escape any data or user-supplied text in it (labels, values, datum fields), or return an element built with `textContent` instead. Return null for no tooltip."
     },
     {
      "name": "filter",
@@ -2070,16 +2234,22 @@
      "doc": ""
     },
     {
+     "name": "patterns",
+     "optional": true,
+     "type": "PatternsMode",
+     "doc": "Pattern fills for every series: 'auto' hands each series (each slice for pies) the next pattern with its color, so charts read without color (color-blind readers, grayscale print); a list of pattern names cycles those instead. Same as `theme.patterns`. A series' own `pattern` wins."
+    },
+    {
      "name": "colorScheme",
      "optional": true,
-     "type": "ColorScheme",
-     "doc": ""
+     "type": "ColorScheme | 'auto'",
+     "doc": "'light' (default), 'dark', or 'auto' to follow the system setting (`prefers-color-scheme`), switching live when it changes. Server rendering treats 'auto' as light."
     },
     {
      "name": "theme",
      "optional": true,
-     "type": "Partial<ChartTheme>",
-     "doc": ""
+     "type": "Partial<ChartTheme> | ColorScheme | 'auto'",
+     "doc": "Overrides of the built-in theme, or a color scheme name ('auto' follows the system; it wins over `colorScheme`)."
     },
     {
      "name": "backgroundColor",
@@ -2100,10 +2270,46 @@
      "doc": ""
     },
     {
+     "name": "messages",
+     "optional": true,
+     "type": "Partial<import('./i18n/messages').ChartMessages>",
+     "doc": "Replaces built-in UI text (control labels, loading and empty states, the data table, keyboard help, screen reader summaries and announcements, toolbar, zoom, marquee and drilldown chrome). Any subset; strings with parameters are functions. Numbers follow `locale`."
+    },
+    {
+     "name": "syncId",
+     "optional": true,
+     "type": "string",
+     "doc": "Links charts: every chart with the same id shares hover (crosshair and tooltip at the same x value, or the same item / category on charts without a compatible x axis), zoom windows and brush selections. Keyboard focus and screen-reader announcements stay in the chart the user is in."
+    },
+    {
+     "name": "syncZoom",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Follow zoom windows of linked charts with a compatible x axis (same kind: time, number or categories). Default true."
+    },
+    {
+     "name": "syncHover",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Follow the hover of linked charts. Default true."
+    },
+    {
+     "name": "syncSelection",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Share brush (marquee) selections with linked charts and show theirs. Default true."
+    },
+    {
      "name": "animation",
      "optional": true,
      "type": "boolean | AnimationOptions",
      "doc": ""
+    },
+    {
+     "name": "animateWhenVisible",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Wait with the entrance animation until the chart first scrolls into view (default true). A chart created off screen plays its entrance when it is first seen instead of while nobody can see it. Off-screen charts also stop drawing frames until they are visible again, whatever this option says."
     },
     {
      "name": "hiddenSeries",
@@ -2194,6 +2400,12 @@
      "optional": true,
      "type": "boolean",
      "doc": "Shows a \"Data table\" button over the plot that toggles the chart's data table (the `T` key does the same). The table is always available to screen readers."
+    },
+    {
+     "name": "nonce",
+     "optional": true,
+     "type": "string",
+     "doc": "Content Security Policy nonce set on the `<style>` elements the chart and its plugins inject (only needed where the browser cannot adopt constructed style sheets)."
     },
     {
      "name": "sonification",
@@ -2296,6 +2508,20 @@
    ]
   },
   {
+   "name": "SerializeOptions",
+   "package": "core",
+   "file": "packages/core/src/types.ts",
+   "doc": "Options for `serializeRows` (CSV and TSV).",
+   "props": [
+    {
+     "name": "escapeFormulas",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Prefixes text cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return with a single quote, so spreadsheet applications show them as text instead of running them as formulas (CSV injection). Numbers, and text that is a plain number such as \"-5\", are left as they are. Default true."
+    }
+   ]
+  },
+  {
    "name": "HeatmapSeriesOptions",
    "package": "core",
    "file": "packages/core/src/types-extra.ts",
@@ -2361,6 +2587,66 @@
      "optional": true,
      "type": "boolean",
      "doc": ""
+    },
+    {
+     "name": "x",
+     "optional": true,
+     "type": "ArrayLike<number>",
+     "doc": "Raw points instead of cells: x values, counted with `y` into a grid of `binsX` × `binsY` cells whose value is the number of points in them. Rows binned by `xField` / `yField` work too: set `bins`."
+    },
+    {
+     "name": "y",
+     "optional": true,
+     "type": "ArrayLike<number>",
+     "doc": "Raw y values, the same length as `x`."
+    },
+    {
+     "name": "bins",
+     "optional": true,
+     "type": "number | ReadonlyArray<number>",
+     "doc": "Raw points: bins on both axes, a count or explicit edges. Setting it bins rows too. Default 10."
+    },
+    {
+     "name": "binsX",
+     "optional": true,
+     "type": "number | ReadonlyArray<number>",
+     "doc": "Raw points: bins on the x axis (overrides `bins`)."
+    },
+    {
+     "name": "binsY",
+     "optional": true,
+     "type": "number | ReadonlyArray<number>",
+     "doc": "Raw points: bins on the y axis (overrides `bins`)."
+    },
+    {
+     "name": "domainX",
+     "optional": true,
+     "type": "[number, number]",
+     "doc": "Raw points: fixed x range of the grid (values outside are skipped)."
+    },
+    {
+     "name": "domainY",
+     "optional": true,
+     "type": "[number, number]",
+     "doc": "Raw points: fixed y range of the grid."
+    },
+    {
+     "name": "nice",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Raw points: round bin edges to nice numbers. Default true unless a domain is set."
+    },
+    {
+     "name": "binning",
+     "optional": true,
+     "type": "'auto' | 'cpu' | 'gpu'",
+     "doc": "Raw points: where they are counted. 'auto' uses the GPU (WebGPU compute) from `gpuThreshold` points when the chart's device can compute; counts are identical either way. Default 'auto'."
+    },
+    {
+     "name": "gpuThreshold",
+     "optional": true,
+     "type": "number",
+     "doc": "Raw points: count from which 'auto' bins on the GPU. Default 250,000."
     }
    ]
   },
@@ -2698,13 +2984,19 @@
      "name": "depth",
      "optional": true,
      "type": "number",
-     "doc": "Depth of nodes that are drawn (1 = top level children)."
+     "doc": "Depth of nodes that are drawn (1 = top level children), counted from `focus`."
     },
     {
      "name": "showLabels",
      "optional": true,
      "type": "boolean",
      "doc": ""
+    },
+    {
+     "name": "focus",
+     "optional": true,
+     "type": "string[]",
+     "doc": "Node to zoom into: names from the root's children down (e.g. `['Technology', 'Cloud']`). Its children fill the plot, and changing it animates the tiles. `drilldownPlugin` sets it from clicks."
     }
    ]
   },
@@ -3060,6 +3352,12 @@
      "optional": true,
      "type": "boolean",
      "doc": ""
+    },
+    {
+     "name": "focus",
+     "optional": true,
+     "type": "string[]",
+     "doc": "Node to zoom into: names from the root's children down. It fills the center and its descendants the rings; changing it animates the arcs. `drilldownPlugin` sets it from clicks."
     }
    ]
   },
@@ -3310,8 +3608,14 @@
     {
      "name": "wheel",
      "optional": true,
+     "type": "boolean | 'always' | 'focus'",
+     "doc": "Wheel / trackpad-pinch zoom. 'focus' (default, also `true`): Ctrl / ⌘ + wheel or trackpad pinch zooms; a plain wheel zooms only once the chart has focus (clicked or tabbed to), otherwise the page scrolls and a short hint says how to zoom. 'always': every wheel over the plot zooms. `false`: off. A wheel that changes nothing (zooming out when fully zoomed out) always scrolls the page."
+    },
+    {
+     "name": "pinch",
+     "optional": true,
      "type": "boolean",
-     "doc": "Wheel / trackpad-pinch zoom. Default true."
+     "doc": "Two-finger pinch zoom on touch screens. Default true."
     },
     {
      "name": "pan",
@@ -3689,7 +3993,7 @@
      "name": "onMarquee",
      "optional": true,
      "type": "(state: MarqueeState | null) => void",
-     "doc": "Called on every change (start, move, release, clear)."
+     "doc": "Called on every change (start, move, release, clear). With this callback (or a `marquee` chart listener, or `compare`) the selection is computed on every move; without, only on release."
     },
     {
      "name": "onMarqueeEnd",
@@ -3731,6 +4035,14 @@
      "doc": "Reads options that may change after the plugin is created (hosts that re-render, e.g. React)."
     }
    ]
+  },
+  {
+   "name": "MarqueePlugin",
+   "package": "core",
+   "file": "packages/core/src/plugins/marquee.ts",
+   "extends": "ChartPlugin",
+   "doc": "The marquee plugin, with a method that drops its selection.",
+   "props": []
   },
   {
    "name": "CrosshairOptions",
@@ -3950,6 +4262,24 @@
      "doc": "Shows the value next to each bar."
     },
     {
+     "name": "errorY",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the value (a ± number, a field name, per-row values or `{ low, high }` fields)."
+    },
+    {
+     "name": "errorX",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the x value (horizontal bars)."
+    },
+    {
+     "name": "errorBar",
+     "optional": true,
+     "type": "ErrorBarOptions",
+     "doc": "Look of the error bars (cap width, line width, color, opacity)."
+    },
+    {
      "name": "children",
      "optional": true,
      "type": "ReactNode",
@@ -4073,6 +4403,36 @@
      "doc": "Draws the last series against a second metric axis on the right."
     },
     {
+     "name": "errorY",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the value (a ± number, a field name, per-row values or `{ low, high }` fields)."
+    },
+    {
+     "name": "errorX",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the x value."
+    },
+    {
+     "name": "errorBar",
+     "optional": true,
+     "type": "ErrorBarOptions",
+     "doc": "Look of the error bars (cap width, line width, color, opacity)."
+    },
+    {
+     "name": "errorStyle",
+     "optional": true,
+     "type": "'bars' | 'band'",
+     "doc": "How `errorY` is drawn: 'bars' (default, whiskers with caps) or 'band' (a shaded interval)."
+    },
+    {
+     "name": "stackOffset",
+     "optional": true,
+     "type": "StackOffset",
+     "doc": "Baseline of stacked lines: 'zero' (default), 'expand' (shares of 100%), 'wiggle' or 'silhouette'."
+    },
+    {
      "name": "children",
      "optional": true,
      "type": "ReactNode",
@@ -4140,6 +4500,12 @@
      "optional": true,
      "type": "LineProps['interpolate']",
      "doc": ""
+    },
+    {
+     "name": "stackOffset",
+     "optional": true,
+     "type": "StackOffset",
+     "doc": "Baseline of the stack: 'zero' (default), 'expand' (shares of 100%), 'wiggle' or 'silhouette' (streamgraph)."
     },
     {
      "name": "children",
@@ -4221,6 +4587,24 @@
      "optional": true,
      "type": "string",
      "doc": "Outline color of the points."
+    },
+    {
+     "name": "errorY",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the value (a ± number, a field name, per-row values or `{ low, high }` fields)."
+    },
+    {
+     "name": "errorX",
+     "optional": true,
+     "type": "ErrorInput",
+     "doc": "Error / interval on the x value."
+    },
+    {
+     "name": "errorBar",
+     "optional": true,
+     "type": "ErrorBarOptions",
+     "doc": "Look of the error bars (cap width, line width, color, opacity)."
     },
     {
      "name": "children",
@@ -4412,6 +4796,12 @@
      "doc": ""
     },
     {
+     "name": "timeZone",
+     "optional": true,
+     "type": "string",
+     "doc": "Time axes: IANA time zone for ticks and labels (e.g. 'America/New_York'). Default: local time (UTC for utc axes). Unknown names warn once and keep the default."
+    },
+    {
      "name": "numberFormat",
      "optional": true,
      "type": "NumberFormat",
@@ -4524,6 +4914,12 @@
      "optional": true,
      "type": "AxisGroupLevel[]",
      "doc": "Multi-level category labels (see also `AxisGroup`)."
+    },
+    {
+     "name": "breaks",
+     "optional": true,
+     "type": "AxisBreak[]",
+     "doc": "Ranges skipped by the axis (a broken axis), e.g. `[{ from: 100, to: 900 }]`."
     },
     {
      "name": "children",
@@ -5815,8 +6211,56 @@
     {
      "name": "colorScheme",
      "optional": true,
-     "type": "'light' | 'dark'",
-     "doc": ""
+     "type": "'light' | 'dark' | 'auto'",
+     "doc": "'auto' follows the system setting (prefers-color-scheme) and switches live."
+    },
+    {
+     "name": "patterns",
+     "optional": true,
+     "type": "ChartOptions['patterns']",
+     "doc": "Pattern fills for filled series: 'auto' gives each series (or slice) the next pattern with its color, or a list of pattern names."
+    },
+    {
+     "name": "messages",
+     "optional": true,
+     "type": "ChartOptions['messages']",
+     "doc": "Replaces built-in UI text (loading, empty state, toolbar, announcements...): any subset of the catalog."
+    },
+    {
+     "name": "syncId",
+     "optional": true,
+     "type": "string",
+     "doc": "Links this chart with every chart that has the same id (hover, zoom, brush). Inside a `<ChartGroup>` the group's id is used."
+    },
+    {
+     "name": "syncZoom",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Follow and share zoom windows with linked charts. Default true."
+    },
+    {
+     "name": "syncHover",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Follow and share hover with linked charts. Default true."
+    },
+    {
+     "name": "syncSelection",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Share brush selections with linked charts. Default true."
+    },
+    {
+     "name": "animateWhenVisible",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Wait with the entrance animation until the chart scrolls into view. Default true."
+    },
+    {
+     "name": "nonce",
+     "optional": true,
+     "type": "string",
+     "doc": "Nonce for the chart's style elements, for a Content Security Policy without 'unsafe-inline' in style-src."
     },
     {
      "name": "margin",
@@ -6270,8 +6714,8 @@
     {
      "name": "colorScheme",
      "optional": true,
-     "type": "'light' | 'dark'",
-     "doc": ""
+     "type": "'light' | 'dark' | 'auto'",
+     "doc": "'auto' follows the system setting."
     },
     {
      "name": "className",
@@ -6368,8 +6812,8 @@
     {
      "name": "colorScheme",
      "optional": true,
-     "type": "'light' | 'dark'",
-     "doc": ""
+     "type": "'light' | 'dark' | 'auto'",
+     "doc": "'auto' follows the system setting."
     },
     {
      "name": "className",
@@ -6460,7 +6904,7 @@
      "name": "position",
      "optional": true,
      "type": "'top-right' | 'top-left' | 'bottom-right' | 'bottom-left'",
-     "doc": ""
+     "doc": "Corner of the plot. 'top-right' (default) joins the chart's control strip with the zoom range buttons and the data table button, which wraps instead of overlapping. Left and right mirror in right-to-left containers."
     }
    ]
   },
@@ -6920,6 +7364,12 @@
      "optional": true,
      "type": "(stats: { fps: number; frameMs: number }) => void",
      "doc": "Frames rendered per second inside the worker (reported once a second)."
+    },
+    {
+     "name": "transferArrays",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Transfer the typed arrays in `options` (e.g. scatter `positions`) to the worker instead of copying them, at construction and on every `setOptions`. Faster for large data, but the page's arrays become detached (empty) afterwards: pass fresh arrays each time and do not read them again. Default false. `setOptions` can also opt in per call."
     }
    ]
   },
@@ -7017,13 +7467,13 @@
      "name": "seriesTypes",
      "optional": false,
      "type": "SeriesDefinition<any>[]",
-     "doc": ""
+     "doc": "Series types the options use. Types added later (a mark rendered conditionally) are registered on the live chart."
     },
     {
      "name": "plugins",
      "optional": true,
      "type": "ChartPlugin[]",
-     "doc": "Chart plugins. Defaults to the plugins implied by the options (see `autoPlugins`)."
+     "doc": "Chart plugins (default: reference lines; the optional plugins the options ask for load on demand). Compared by plugin name: plugins with a new name are added to the live chart, and ones whose name is gone are removed. A plugin keeps the instance it was added with."
     },
     {
      "name": "width",
@@ -7139,13 +7589,13 @@
      "name": "worker",
      "optional": false,
      "type": "() => Worker",
-     "doc": "Creates the worker (called once per mount), e.g. `() => new Worker(new URL('./chart.worker.ts', import.meta.url), { type: 'module' })`."
+     "doc": "Creates the worker (called once per mount), e.g. `() => new Worker(new URL('./chart.worker.ts', import.meta.url), { type: 'module' })`. Read at mount only: changing it later has no effect (remount with a `key` to switch workers)."
     },
     {
      "name": "options",
      "optional": false,
      "type": "ChartOptions",
-     "doc": "Structured-cloneable options (functions are dropped)."
+     "doc": "Structured-cloneable options (functions are dropped). Compared structurally on each render, so a fresh but equal object is not posted to the worker again (large arrays compare by reference)."
     },
     {
      "name": "width",
@@ -7160,10 +7610,16 @@
      "doc": ""
     },
     {
+     "name": "transferArrays",
+     "optional": true,
+     "type": "boolean",
+     "doc": "Transfer typed arrays in the options to the worker instead of copying them (faster for large data). Transferred arrays are emptied on the page, so pass fresh arrays with each options change. Read at mount only."
+    },
+    {
      "name": "prefer",
      "optional": true,
      "type": "'webgpu' | 'webgl2'",
-     "doc": ""
+     "doc": "Preferred GPU backend. Read at mount only, like `worker`."
     },
     {
      "name": "className",
@@ -7431,6 +7887,12 @@
      "optional": true,
      "type": "SvgGradient",
      "doc": "Fill gradient referenced from `attrs.fill`."
+    },
+    {
+     "name": "pattern",
+     "optional": true,
+     "type": "SvgPattern",
+     "doc": "Fill pattern referenced from `attrs.fill` (see `marks/pattern.ts`)."
     },
     {
      "name": "clip",
@@ -7816,7 +8278,7 @@
     {
      "name": "colorScheme",
      "optional": true,
-     "type": "'light' | 'dark'",
+     "type": "'light' | 'dark' | 'auto'",
      "doc": ""
     },
     {

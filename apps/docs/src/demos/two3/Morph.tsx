@@ -121,7 +121,7 @@ export function Morph({ height, chart2d, chart3d, pose, match, flatPose }: Morph
         <button className="btn" data-primary="true" onClick={busy ? undefined : toggle} aria-disabled={busy}>
           {is3d ? 'Back to 2D' : 'View in 3D'}
         </button>
-        {is3d && !busy && <span style={{ fontSize: 13, opacity: 0.7 }}>Drag to orbit, scroll to zoom.</span>}
+        {is3d && !busy && <span style={{ fontSize: 13, opacity: 0.7 }}>Drag to orbit, Ctrl / ⌘ + scroll or pinch to zoom.</span>}
       </div>
       <div ref={box} style={{ position: 'relative', height }}>
         <div style={{ height, opacity: hide2d ? 0 : 1, transition: fade, pointerEvents: show3d ? 'none' : undefined }} aria-hidden={hide2d}>

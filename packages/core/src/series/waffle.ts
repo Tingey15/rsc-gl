@@ -5,6 +5,7 @@ import type { RectAttrs } from '../marks/rect-mark';
 import { resolveColor, rgbaToCss, withAlpha, type RGBA } from '../theme/colors';
 import type { BaseSeriesOptions, ColorInput, Datum } from '../types';
 import { listText, percentText, plural, summarizeEach, valueText } from '../a11y/describe';
+import { currentMessages } from '../i18n/messages';
 import { formatSeriesValue } from './format-value';
 import { GeomRenderer, type GeomHit, type GeomLabel, type GeomOutput } from './geom-renderer';
 import { toNumber } from './normalize';
@@ -437,6 +438,7 @@ function radiusOf(o: WaffleSeriesOptions, w: number, h: number): number {
 }
 
 class WaffleRenderer extends GeomRenderer {
+  protected override autoPatterns = 'item' as const;
   /** `updateAnimation` of the last layout. */
   private updateMode?: string;
 
@@ -902,7 +904,7 @@ function unitText(s: ResolvedSeries<WaffleSeriesOptions>, unit: number, f: Param
   return f.number(unit, Number.isInteger(unit) ? ',d' : ',.3~r');
 }
 
-const cellsText = (n: number, f: { number(v: number, fmt?: string): string }) => (Number.isInteger(n) ? plural(n, 'cell') : `${f.number(n, '.1~f')} cells`);
+const cellsText = (n: number, f: { number(v: number, fmt?: string): string }) => (Number.isInteger(n) ? plural(n, 'cell') : currentMessages().plural(f.number(n, '.1~f'), n, 'cell'));
 
 export const waffleSeries: SeriesDefinition<WaffleSeriesOptions> = {
   type: 'waffle',
@@ -981,45 +983,52 @@ export const waffleSeries: SeriesDefinition<WaffleSeriesOptions> = {
   },
   describeItem(s, p, f) {
     const { al, cells } = share(s, p);
-    const unit = al.unit === 1 ? '' : `, 1 cell = ${unitText(s, al.unit, f)}`;
+    const m = currentMessages();
+    const unit = al.unit === 1 ? '' : `, ${m.cellUnit(unitText(s, al.unit, f))}`;
     const value = valueText(s, p.y, f, p.index);
     // Values that are percentages already need no share of the total.
-    const ofTotal = value.endsWith('%') ? '' : `, ${percentText(positive(p), al.total, f)} of ${valueText(s, al.total, f)}`;
+    const ofTotal = value.endsWith('%') ? '' : `, ${m.of(percentText(positive(p), al.total, f), valueText(s, al.total, f))}`;
     // Bars and clusters have no grid to be a part of: just the cells.
     const own = s.options.layout === 'bars' || s.options.layout === 'clusters';
-    return `${p.label ?? String(p.x)}: ${value}${ofTotal}, ${cellsText(cells, f)}${own ? '' : ` of ${al.cells}`}${unit}`;
+    return `${p.label ?? String(p.x)}: ${value}${ofTotal}, ${own ? cellsText(cells, f) : m.of(cellsText(cells, f), String(al.cells))}${unit}`;
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const al = waffleAllocation(s.options, s.points);
-      if (!al.points.length) return 'No categories.';
+      const m = currentMessages();
+      if (!al.points.length) return m.waffleEmpty;
       const sorted = al.points.map((p, k) => ({ p, k })).sort((a, b) => (b.p.y ?? 0) - (a.p.y ?? 0));
       const top = sorted[0];
       const low = sorted[sorted.length - 1];
       const name = (p: SeriesPoint) => p.label ?? String(p.x);
       const filled = al.counts.reduce((a, c) => a + c, 0);
       const deg = Math.round((arcSweep(s.options) * 180) / Math.PI);
-      const arcShape = deg >= 360 ? 'ring' : deg === 180 ? 'half-circle arc' : `${deg}° arc`;
-      const layout =
-        s.options.layout === 'multiples'
-          ? `${plural(al.points.length, 'grid')} of ${al.cells} cells`
-          : s.options.layout === 'bars'
-            ? s.options.orientation === 'horizontal'
-              ? 'rows of cells'
-              : 'columns of cells'
-            : s.options.layout === 'arc'
-              ? `a ${arcShape} of ${al.cells} cells in ${plural(waffleArcRows(al.cells, s.options), 'row')}`
-              : s.options.layout === 'circle'
-                ? `a circle of ${al.cells} cells`
-                : s.options.layout === 'clusters'
-                  ? 'a block of cells per category'
-                  : `a ${al.rows} by ${al.columns} grid of ${al.cells} cells`;
+      const kind = s.options.layout ?? 'grid';
+      const layout = m.waffleLayout({
+        layout: kind === 'bars' ? (s.options.orientation === 'horizontal' ? 'rows' : 'columns') : kind === 'multiples' || kind === 'arc' || kind === 'circle' || kind === 'clusters' ? kind : 'grid',
+        cells: String(al.cells),
+        rows: String(al.rows),
+        columns: String(al.columns),
+        grids: kind === 'multiples' ? plural(al.points.length, 'grid') : undefined,
+        arcRows: kind === 'arc' ? plural(waffleArcRows(al.cells, s.options), 'row') : undefined,
+        degrees: deg,
+      });
       const unit = unitText(s, al.unit, f);
       // Only the shared shapes (grid, arc, circle) leave cells empty.
       const shared = !['multiples', 'bars', 'clusters'].includes(s.options.layout ?? 'grid');
-      const open = filled < al.cells && shared ?` ${plural(al.cells - filled, 'cell')} empty.` : '';
-      const smallest = sorted.length > 2 ? ` Smallest: ${name(low.p)}, ${percentText(positive(low.p), al.total, f)}.` : '';
-      return `Waffle chart: ${layout}, each cell ${unit}. ${listText(al.points.map(name))} out of ${valueText(s, al.total, f)}. Largest: ${name(top.p)}, ${percentText(positive(top.p), al.total, f)} (${cellsText(drawnCells(s.options, al, top.k), f)}).${smallest}${open}`;
+      const three = sorted.length > 2;
+      return m.waffleSummary({
+        layout,
+        unit,
+        names: listText(al.points.map(name)),
+        total: valueText(s, al.total, f),
+        largest: name(top.p),
+        largestShare: percentText(positive(top.p), al.total, f),
+        largestCells: cellsText(drawnCells(s.options, al, top.k), f),
+        smallest: three ? name(low.p) : undefined,
+        smallestShare: three ? percentText(positive(low.p), al.total, f) : undefined,
+        empty: filled < al.cells && shared ? plural(al.cells - filled, 'cell') : undefined,
+      });
     }),
   createRenderer: (d) => new WaffleRenderer(d),
 };

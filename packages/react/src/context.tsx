@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useRef, type ReactNode } from 'react';
 import type { BackendType, GpuBackend } from '@rsc-gl/gpu';
 import { webgpuBackend } from '@rsc-gl/gpu/webgpu';
 import { webgl2Backend } from '@rsc-gl/gpu/webgl2';
@@ -21,10 +21,16 @@ export interface ChartsEngineProviderProps {
   children?: ReactNode;
 }
 
-/** Configures the shared render engine (GPU or D3) used by every chart below it. */
+/**
+ * Configures the shared render engine (GPU or D3) used by every chart below it.
+ * The engine is identified by the backend types, `prefer` and `antialias`, so an
+ * inline `backends={[d3SvgBackend]}` does not recreate the charts on every render.
+ */
 export function ChartsEngineProvider({ backends = DEFAULT_BACKENDS, prefer, antialias, children }: ChartsEngineProviderProps) {
-  const value = useMemo(() => ({ backends, prefer, antialias }), [backends, prefer, antialias]);
-  return <EngineContext.Provider value={value}>{children}</EngineContext.Provider>;
+  const key = `${backends.map((b) => b.type).join(',')}|${prefer ?? ''}|${antialias ?? ''}`;
+  const cache = useRef<{ key: string; value: RenderEngineOptions } | null>(null);
+  if (!cache.current || cache.current.key !== key) cache.current = { key, value: { backends, prefer, antialias } };
+  return <EngineContext.Provider value={cache.current.value}>{children}</EngineContext.Provider>;
 }
 
 export const useEngineOptions = () => useContext(EngineContext);

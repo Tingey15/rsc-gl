@@ -14,7 +14,7 @@ export const MarqueePage = chartPage(
   'Marquee zoom & selection',
   'Click and drag to select a region of a chart. By default the chart zooms into the selection; it can also keep the selection, report the data inside it, or compare the values at its two ends. Works on bar, line, area and scatter charts, on category, time and numeric axes.',
   [
-    { title: 'MarqueeZoomDemo.tsx', code: MarqueeZoomSrc, C: MarqueeZoomDemo, text: 'Add the marquee prop to zoom. Drag across categories or dates; double-click, press Esc or use “Reset zoom” to return. Zooming animates. When an axis also sets zoom: true, the wheel zooms and Shift+drag pans.' },
+    { title: 'MarqueeZoomDemo.tsx', code: MarqueeZoomSrc, C: MarqueeZoomDemo, text: 'Add the marquee prop to zoom. Drag across categories or dates; double-click, press Esc or use “Reset zoom” to return. Zooming animates. When an axis also sets zoom: true, Ctrl / ⌘ + wheel (or a plain wheel once the chart has focus) zooms and Shift+drag pans.' },
     {
       title: 'MarqueeCompareDemo.tsx',
       code: MarqueeCompareSrc,

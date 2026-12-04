@@ -14,6 +14,8 @@ import { toNumber, toResolvedSeries } from './normalize';
 import type { LayoutContext, LegendEntry, NormalizeContext, ResolvedSeries, SeriesDefinition, SeriesPoint } from './types';
 import { maxOf } from '../data/extent';
 import { hierarchyItemText, hierarchySummary, listText, percentText, plural, shareSummary, shownPoints, summarizeEach, valueText } from '../a11y/describe';
+import { currentMessages } from '../i18n/messages';
+import { focusNode, namesTo, PATH_SEP } from './hierarchy-focus';
 
 const TAU = Math.PI * 2;
 const polar = (cx: number, cy: number, r: number, a: number) => ({ x: cx + Math.sin(a) * r, y: cy - Math.cos(a) * r });
@@ -138,15 +140,17 @@ export const radarSeries: SeriesDefinition<RadarSeriesOptions> = {
   formatValue: (s, p, f) => `${p.x}: ${formatSeriesValue(s, p.y, f, 'tooltip', p.index)}`,
   describeItem: (s, p, f) => {
     const max = typeof s.options.max === 'number' ? s.options.max : s.options.max && typeof s.options.max === 'object' ? s.options.max[String(p.x)] : undefined;
-    return `${s.label}, ${String(p.x)}: ${valueText(s, p.y, f, p.index)}${max !== undefined ? ` of ${valueText(s, max, f)}` : ''}`;
+    const value = valueText(s, p.y, f, p.index);
+    return `${s.label}, ${String(p.x)}: ${max !== undefined ? currentMessages().of(value, valueText(s, max, f)) : value}`;
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const pts = shownPoints(s);
-      if (!pts.length) return `${s.label}: no values.`;
+      const m = currentMessages();
+      if (!pts.length) return m.seriesNoValues(s.label);
       const hi = pts.reduce((a, p) => ((p.y as number) > (a.y as number) ? p : a));
       const lo = pts.reduce((a, p) => ((p.y as number) < (a.y as number) ? p : a));
-      return `${s.label}: strongest ${String(hi.x)} (${valueText(s, hi.y, f)}), weakest ${String(lo.x)} (${valueText(s, lo.y, f)}).`;
+      return m.radarSummary({ series: s.label, strongest: String(hi.x), strongestValue: valueText(s, hi.y, f), weakest: String(lo.x), weakestValue: valueText(s, lo.y, f) });
     }),
   createRenderer: (d) => new RadarRenderer(d),
 };
@@ -167,19 +171,37 @@ class SunburstRenderer extends GeomRenderer {
       const cy = pl.y + pl.height / 2;
       const R = Math.min(pl.width, pl.height) / 2 - 6;
       const r0 = resolveLength(o.innerRadius, R, R * 0.18);
-      const laid = partition<TreemapNode>().size([TAU, 1])(root.copy().sum((d) => (d.__hidden ? 0 : d.children?.length ? 0 : (d.value ?? 0))));
+      const full = root.copy().sum((d) => (d.__hidden ? 0 : d.children?.length ? 0 : (d.value ?? 0)));
+      // Drilldown: the focused node fills the center and its descendants the rings. Keys are full paths,
+      // so a clicked arc grows into the center disc and its children sweep out to the full circle.
+      const focus = focusNode(full, o.focus);
+      const prefix = namesTo(focus);
+      const laid = partition<TreemapNode>().size([TAU, 1])(focus.copy());
       const depth = laid.height || 1;
       const ring = (R - r0) / depth;
       const byKey = new Map(s.points.map((p) => [p.key, p]));
+      const topName = (n: typeof laid) => prefix[0] ?? n.ancestors().find((a) => a.depth === 1)?.data.name ?? n.data.name;
+      const colorOf = (n: typeof laid, absDepth: number): RGBA => {
+        const base = byKey.get(topName(n))?.color ?? s.color;
+        const shade = 1 + (absDepth - 1) * 0.16;
+        return [Math.min(1, base[0] * shade), Math.min(1, base[1] * shade), Math.min(1, base[2] * shade), 1];
+      };
       laid.each((n) => {
-        if (n.depth === 0) return;
-        const path = n.ancestors().reverse().slice(1).map((a) => a.data.name).join(' / ');
+        const names = [...prefix, ...namesTo(n)];
+        const path = names.join(PATH_SEP);
         const p = byKey.get(path);
+        if (n.depth === 0) {
+          // The focused node as the center disc (clicking it goes back up).
+          if (!prefix.length || !p) return;
+          const c = colorOf(n, names.length);
+          const value: ArcAttrs = { cx, cy, innerRadius: 0, outerRadius: Math.max(4, r0 - 2), startAngle: 0, endAngle: TAU, color: c };
+          const key = `${s.id}|${path}`;
+          arcs.push({ key, seriesIndex: s.index, dataIndex: p.index, value, enter: { ...value, startAngle: 0, endAngle: 0 } });
+          hits.push({ kind: 'arc', key, series: s, dataIndex: p.index, anchor: { x: cx, y: cy - r0 / 2 } });
+          return;
+        }
         if (!p) return;
-        const top = n.ancestors().find((a) => a.depth === 1)!;
-        const base = byKey.get(top.data.name)?.color ?? s.color;
-        const shade = 1 + (n.depth - 1) * 0.16;
-        const c: RGBA = [Math.min(1, base[0] * shade), Math.min(1, base[1] * shade), Math.min(1, base[2] * shade), 1];
+        const c = colorOf(n, names.length);
         const inner = r0 + (n.depth - 1) * ring;
         const outer = inner + ring - 1;
         const value: ArcAttrs = { cx, cy, innerRadius: inner, outerRadius: outer, startAngle: n.x0, endAngle: n.x1, color: c };
@@ -193,7 +215,12 @@ class SunburstRenderer extends GeomRenderer {
         }
       });
       const total = laid.value ?? 0;
-      labels.push({ text: ctx.formatter.number(total, 'shortNumber'), x: cx, y: cy, font: '800 18px' });
+      if (prefix.length) {
+        const c = contrastText(colorOf(laid, prefix.length));
+        // The name only when it fits the disc; the total always.
+        labels.push({ text: focus.data.name, x: cx, y: cy - 8, color: c, font: '600 10px', maxWidth: Math.max(20, 2 * r0 - 6) });
+        labels.push({ text: ctx.formatter.number(total, 'shortNumber'), x: cx, y: cy + 8, color: c, font: '800 13px', maxWidth: Math.max(20, 2 * r0 - 6) });
+      } else labels.push({ text: ctx.formatter.number(total, 'shortNumber'), x: cx, y: cy, font: '800 18px' });
     }
     return { arcs, hits, labels, arcStyle: { padding: 1, cornerRadius: s0(series)?.options.cornerRadius ?? 2, hoverGrow: 0 } };
   }
@@ -209,10 +236,14 @@ export const sunburstSeries: SeriesDefinition<SunburstSeriesOptions> = {
     const mark = (n: TreemapNode, top?: string): TreemapNode => ({ ...n, __hidden: top ? ctx.isHidden(top) : false, children: n.children?.map((c) => mark(c, top ?? c.name)) });
     const root = hierarchy<TreemapNode>({ ...rootData, children: rootData.children?.map((c) => mark(c, c.name)) }).sum((d) => (d.children?.length ? 0 : (d.value ?? 0)));
     const points: SeriesPoint[] = [];
+    // With a drilldown focus, top-level nodes (legend), the focused node (center) and its descendants.
+    const focus = focusNode(root, o.focus);
     root.each((n) => {
       if (n.depth === 0) return;
-      const path = n.ancestors().reverse().slice(1).map((a) => a.data.name).join(' / ');
       const top = n.depth === 1;
+      if (!top && focus.depth > 0 && !n.ancestors().includes(focus)) return;
+      const names = namesTo(n);
+      const path = names.join(PATH_SEP);
       points.push({
         key: path,
         index: points.length,
@@ -220,7 +251,7 @@ export const sunburstSeries: SeriesDefinition<SunburstSeriesOptions> = {
         y: n.value ?? 0,
         label: top ? n.data.name : path,
         color: top ? resolveColor(n.data.color ?? ctx.nextColor(), ctx.scheme) : undefined,
-        datum: { ...n.data, children: undefined, __id: n.data.name, __noLegend: !top, __root: root },
+        datum: { ...n.data, children: undefined, __id: n.data.name, __path: names, __noLegend: !top, __root: root },
       });
     });
     return itemSeries(o, ctx, points, 'sunburst');
@@ -347,19 +378,25 @@ export const chordSeries: SeriesDefinition<ChordSeriesOptions> = {
       const names = s.points.filter((q) => q.datum?.__kind === 'group');
       const from = names[p.datum.i as number]?.label;
       const to = names[p.datum.j as number]?.label;
-      return `From ${from} to ${to}, ${valueText(s, p.y, f, p.index)}`;
+      return currentMessages().flowItem(String(from), String(to), valueText(s, p.y, f, p.index));
     }
     const out = s.points.filter((q) => q.datum?.__kind === 'ribbon' && q.datum.i === p.index);
     const into = s.points.filter((q) => q.datum?.__kind === 'ribbon' && q.datum.j === p.index);
     const sum = (l: typeof out) => l.reduce((a, q) => a + (q.y ?? 0), 0);
-    return `${p.label}: ${valueText(s, sum(out), f)} out to ${plural(out.length, 'group')}, ${valueText(s, sum(into), f)} in from ${plural(into.length, 'group')}`;
+    return currentMessages().chordGroup({ name: String(p.label), out: valueText(s, sum(out), f), outGroups: plural(out.length, 'group'), into: valueText(s, sum(into), f), inGroups: plural(into.length, 'group') });
   },
   summarize: (series, f) =>
     summarizeEach(series, (s) => {
       const groups = s.points.filter((p) => p.datum?.__kind === 'group' && !p.datum.__hidden);
       const ribbons = s.points.filter((p) => p.datum?.__kind === 'ribbon');
       const top = ribbons.reduce<(typeof ribbons)[number] | null>((a, p) => (!a || (p.y ?? 0) > (a.y ?? 0) ? p : a), null);
-      return `${plural(groups.length, 'group')} (${listText(groups.slice(0, 8).map((g) => g.label ?? g.key))}) with ${plural(ribbons.length, 'flow')}.${top ? ` Largest flow: ${chordSeries.describeItem!(s, top, f)}.` : ''}`;
+      const m = currentMessages();
+      return m.chordSummary({
+        groups: plural(groups.length, 'group'),
+        names: listText(groups.slice(0, 8).map((g) => g.label ?? g.key)),
+        flows: plural(ribbons.length, 'flow'),
+        largest: top ? m.largestFlow(chordSeries.describeItem!(s, top, f)) : undefined,
+      });
     }),
   createRenderer: (d) => new ChordRenderer(d),
 };
@@ -367,6 +404,7 @@ export const chordSeries: SeriesDefinition<ChordSeriesOptions> = {
 /* ================================================================ radial bars (concentric rings) */
 
 class RadialBarRenderer extends GeomRenderer {
+  protected override autoPatterns = 'item' as const;
   protected build(series: ResolvedSeries<RadialBarSeriesOptions>[], ctx: LayoutContext): GeomOutput {
     const arcs: MarkItem<ArcAttrs>[] = [];
     const hits: GeomHit[] = [];
@@ -423,7 +461,8 @@ export const radialBarSeries: SeriesDefinition<RadialBarSeriesOptions> = {
   formatValue: (s, p, f) => formatSeriesValue(s, p.y, f, 'tooltip', p.index),
   describeItem: (s, p, f) => {
     const max = s.options.maxValue;
-    return `${p.label ?? p.key}: ${valueText(s, p.y, f, p.index)}${max ? ` of ${valueText(s, max, f)} (${percentText(p.y ?? 0, max, f)})` : ''}`;
+    const value = valueText(s, p.y, f, p.index);
+    return `${p.label ?? p.key}: ${max ? `${currentMessages().of(value, valueText(s, max, f))} (${percentText(p.y ?? 0, max, f)})` : value}`;
   },
   summarize: (series, f) => summarizeEach(series, (s) => shareSummary(s, f, 'bar')),
   createRenderer: (d) => new RadialBarRenderer(d),

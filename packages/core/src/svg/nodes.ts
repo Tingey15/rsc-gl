@@ -1,4 +1,5 @@
 import type { PathClip } from '../marks/path-mark';
+import { patternMarkup, type SvgPattern } from '../marks/pattern';
 import { num, xml } from './svg';
 
 /** A linear gradient a node fills with (`fill="url(#id)"`). */
@@ -23,6 +24,8 @@ export interface SvgNode {
   attrs: Record<string, string | number>;
   /** Fill gradient referenced from `attrs.fill`. */
   gradient?: SvgGradient;
+  /** Fill pattern referenced from `attrs.fill` (see `marks/pattern.ts`). */
+  pattern?: SvgPattern;
   /** Clip rectangle (lines and areas revealing during their entrance). */
   clip?: PathClip;
 }
@@ -72,6 +75,8 @@ let clipCounter = 0;
 /** Serializes nodes to SVG markup (vector export). */
 export function nodesToString(nodes: SvgNode[]): string {
   let out = '';
+  // Pattern ids follow their content: each one is defined once per string.
+  let patterns: Set<string> | null = null;
   for (const node of nodes) {
     let attrs = '';
     for (const k in node.attrs) attrs += ` ${k}="${xml(String(node.attrs[k]))}"`;
@@ -82,6 +87,10 @@ export function nodesToString(nodes: SvgNode[]): string {
       el = `<defs><clipPath id="${id}"><rect x="${num(r.x)}" y="${num(r.y)}" width="${num(r.width)}" height="${num(r.height)}"/></clipPath></defs><g clip-path="url(#${id})">${el}</g>`;
     }
     if (node.gradient) out += `<defs>${gradientString(node.gradient)}</defs>`;
+    if (node.pattern && !(patterns ??= new Set()).has(node.pattern.id)) {
+      patterns.add(node.pattern.id);
+      out += `<defs>${patternMarkup(node.pattern)}</defs>`;
+    }
     out += el;
   }
   return out;

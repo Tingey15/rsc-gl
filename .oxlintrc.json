@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "unicorn", "oxc"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "react-hooks/rules-of-hooks": "error",
+    "react-hooks/exhaustive-deps": "error",
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_", "ignoreRestSiblings": true }],
+    "no-unused-expressions": "off",
+    "unicorn/no-new-array": "off",
+    "react/refs": "off",
+    "react/purity": "off",
+    "react/immutability": "off",
+    "react/set-state-in-effect": "off",
+    "react/use-memo": "off"
+  },
+  "overrides": [
+    {
+      "files": ["apps/docs/src/**"],
+      "rules": { "react-hooks/exhaustive-deps": "warn" }
+    },
+    {
+      "files": ["**/__tests__/**", "**/*.test.ts", "**/*.test.tsx"],
+      "rules": { "oxc/erasing-op": "off" }
+    }
+  ],
+  "ignorePatterns": ["**/dist/**", "apps/docs/src/generated/**", "scripts/size/**"]
+}

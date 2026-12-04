@@ -116,5 +116,14 @@ const all = [];
 for (const [pkg, file] of SOURCES) all.push(...parseInterfaces(readFileSync(join(root, file), 'utf8'), pkg, file));
 const target = join(root, 'apps/docs/src/generated/api.json');
 mkdirSync(dirname(target), { recursive: true });
-writeFileSync(target, JSON.stringify({ generatedAt: new Date().toISOString(), interfaces: all }, null, 1));
+// Keep the previous timestamp when nothing changed, so a build leaves the working tree clean.
+let previous = null;
+try {
+  previous = JSON.parse(readFileSync(target, 'utf8'));
+} catch {
+  // First run or unreadable file: write a fresh one.
+}
+const unchanged = previous && JSON.stringify(previous.interfaces) === JSON.stringify(all);
+const generatedAt = unchanged ? previous.generatedAt : new Date().toISOString();
+writeFileSync(target, JSON.stringify({ generatedAt, interfaces: all }, null, 1));
 console.log(`api.json: ${all.length} interfaces, ${all.reduce((a, i) => a + i.props.length, 0)} props`);

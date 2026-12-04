@@ -3,6 +3,7 @@ import { select, type Selection } from 'd3-selection';
 import type { GpuBackend } from '@rsc-gl/gpu';
 import type { VectorDevice, VectorRenderer, VectorScene } from '../engine/vector';
 import { clipRect, isClipped, type SvgGradient, type SvgNode } from '../svg/nodes';
+import { patternForeground, patternParts, type SvgPattern } from '../marks/pattern';
 
 /**
  * D3 renderers: draw 2D charts without a GPU, as SVG elements (`d3SvgBackend`)
@@ -142,6 +143,13 @@ function setAttrs(el: NodeEl, attrs: Record<string, string | number>): void {
   el.__rglAttrs = attrs;
 }
 
+/** Patterns referenced by a frame's nodes, by id. */
+function patternsOf(layers: SvgNode[][]): Map<string, SvgPattern> {
+  const out = new Map<string, SvgPattern>();
+  for (const list of layers) for (const n of list) if (n.pattern) out.set(n.pattern.id, n.pattern);
+  return out;
+}
+
 /** Gradients referenced by a frame's nodes, by id. */
 function gradientsOf(layers: SvgNode[][]): Map<string, SvgGradient> {
   const out = new Map<string, SvgGradient>();
@@ -205,6 +213,8 @@ class D3SvgRenderer implements VectorRenderer {
     // Per-node clip rectangles (lines and areas revealing during their entrance). Nodes with the same rectangle share one clipPath.
     const clips = new Map<string, { id: string; rect: ClipBox }>();
     const apply = (el: NodeEl, d: SvgNode) => {
+      // Patterned shapes keep their own colors in forced-colors mode: the pattern is what tells items apart there.
+      if (d.pattern && (el as unknown as SVGElement).style.forcedColorAdjust !== 'none') (el as unknown as SVGElement).style.forcedColorAdjust = 'none';
       if (!isClipped(d.clip)) return setAttrs(el, d.attrs);
       const rect = clipRect(d.clip);
       const k = clipKey(rect);
@@ -233,6 +243,24 @@ class D3SvgRenderer implements VectorRenderer {
       .attr('offset', (s) => s.offset)
       .attr('stop-color', (s) => s.color)
       .attr('stop-opacity', (s) => s.opacity);
+    // Pattern ids follow their content, so an entering pattern is built once and never updated.
+    const patterns = [...patternsOf([scene.back, scene.plot, scene.front]).values()];
+    this.defs
+      .selectChildren<SVGPatternElement, SvgPattern>('pattern')
+      .data(patterns, (p) => p.id)
+      .join((enter) =>
+        enter.append('pattern').each(function (p) {
+          const parts = patternParts(p);
+          for (const k in parts.pattern) this.setAttribute(k, String(parts.pattern[k]));
+          this.style.forcedColorAdjust = 'none';
+          if (parts.background) {
+            const r = this.appendChild(document.createElementNS(SVG_NS, 'rect'));
+            for (const k in parts.background) r.setAttribute(k, String(parts.background[k]));
+          }
+          const f = this.appendChild(document.createElementNS(SVG_NS, 'path'));
+          for (const k in parts.foreground) f.setAttribute(k, String(parts.foreground[k]));
+        }),
+      );
     this.defs
       .selectChildren<SVGClipPathElement, { id: string; rect: ClipBox }>('clipPath.rgl-node-clip')
       .data([...clips.values()], (c) => c.id)
@@ -295,6 +323,8 @@ class D3CanvasRenderer implements VectorRenderer {
   private readonly tree: Record<LayerName, Selection<Element, unknown, null, undefined>>;
   private readonly state: Record<LayerName, LayerState> = { back: newLayer(), plot: newLayer(), front: newLayer() };
   private last: VectorScene | null = null;
+  /** Rendered pattern tiles by pattern id (content-derived, so they never go stale). */
+  private readonly tiles = new Map<string, HTMLCanvasElement | null>();
 
   constructor() {
     this.element = document.createElement('canvas');
@@ -322,7 +352,8 @@ class D3CanvasRenderer implements VectorRenderer {
   }
 
   private paintScene(g: CanvasRenderingContext2D, scene: VectorScene): void {
-    const painter = new Painter(g, gradientsOf([scene.back, scene.plot, scene.front]));
+    const layers = [scene.back, scene.plot, scene.front];
+    const painter = new Painter(g, gradientsOf(layers), patternsOf(layers), this.tiles);
     const create = () => document.createElement('rgl-node');
     for (const name of ['back', 'plot', 'front'] as const) {
       const els = join(this.tree[name], this.state[name], scene[name], create);
@@ -361,9 +392,13 @@ class Painter {
   private dashed = false;
   private readonly fills = new Map<string, CanvasGradient>();
 
+  private readonly patternFills = new Map<string, CanvasPattern | null>();
+
   constructor(
     private readonly g: CanvasRenderingContext2D,
     private readonly gradients: Map<string, SvgGradient>,
+    private readonly patterns: Map<string, SvgPattern> = new Map(),
+    private readonly tiles: Map<string, HTMLCanvasElement | null> = new Map(),
   ) {}
 
   paint(el: NodeEl, d: SvgNode): void {
@@ -394,7 +429,7 @@ class Painter {
     const fill = a.fill === undefined ? 'black' : String(a.fill);
     if (fill !== 'none') {
       g.globalAlpha = opacity * num(a['fill-opacity'], 1);
-      g.fillStyle = fill.startsWith('url(') ? (this.gradient(fill) ?? 'transparent') : fill;
+      g.fillStyle = fill.startsWith('url(') ? (this.gradient(fill) ?? this.pattern(fill) ?? 'transparent') : fill;
       const rule = a['fill-rule'] === 'evenodd' ? 'evenodd' : 'nonzero';
       if (path) g.fill(path, rule);
       else g.fill(rule);
@@ -420,6 +455,22 @@ class Painter {
     }
   }
 
+  /** A repeating canvas pattern for an SVG pattern: its tile rendered at 4x, then rotated and scaled back in place. */
+  private pattern(fill: string): CanvasPattern | null {
+    const id = fill.slice(5, -1);
+    if (this.patternFills.has(id)) return this.patternFills.get(id)!;
+    const p = this.patterns.get(id);
+    let fillPattern: CanvasPattern | null = null;
+    if (p) {
+      let tile = this.tiles.get(id);
+      if (tile === undefined) this.tiles.set(id, (tile = patternTile(p)));
+      fillPattern = tile ? this.g.createPattern(tile, 'repeat') : null;
+      if (fillPattern && tile) fillPattern.setTransform(new DOMMatrix().rotateSelf(p.rotate).scaleSelf(p.tile / tile.width, p.tile / tile.height));
+    }
+    this.patternFills.set(id, fillPattern);
+    return fillPattern;
+  }
+
   private gradient(fill: string): CanvasGradient | null {
     let lg = this.fills.get(fill);
     if (lg) return lg;
@@ -433,4 +484,32 @@ class Painter {
     this.fills.set(fill, lg);
     return lg;
   }
+}
+
+const css = (c: readonly number[]) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${c[3] ?? 1})`;
+
+/** Renders one pattern tile (background and foreground, clipped to the tile) into a canvas, 4 pixels per unit. */
+function patternTile(p: SvgPattern): HTMLCanvasElement | null {
+  const size = Math.max(1, Math.round(p.tile * 4));
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  g.scale(size / p.tile, size / p.tile);
+  if ((p.background[3] ?? 1) > 0) {
+    g.fillStyle = css(p.background);
+    g.fillRect(0, 0, p.tile, p.tile);
+  }
+  const fg = patternForeground(p);
+  const path = new Path2D(fg.d);
+  if (fg.stroke) {
+    g.strokeStyle = css(p.color);
+    g.lineWidth = p.weight;
+    g.stroke(path);
+  } else {
+    g.fillStyle = css(p.color);
+    g.fill(path);
+  }
+  return c;
 }

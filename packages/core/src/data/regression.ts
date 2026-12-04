@@ -82,14 +82,18 @@ export function trend(points: XY[], method: TrendlineMethod = 'linear', opts: { 
     return { at: (x) => Math.exp(a + b * nx(x)) };
   }
   if (method === 'logarithmic') {
-    // Shift so log(x) is defined at the first point.
-    const [a, b] = polyfit(norm.map((p) => ({ x: Math.log(p.x + 1), y: p.y })), 1);
-    return { at: (x) => a + b * Math.log(nx(x) + 1) };
+    // y = a + b·ln(x) on raw x (ln is scale-free, so no normalization); x <= 0 has no logarithm.
+    const pos = pts.filter((p) => p.x > 0);
+    if (pos.length < 2) return { points: pos };
+    const [a, b] = polyfit(pos.map((p) => ({ x: Math.log(p.x), y: p.y })), 1);
+    return { at: (x) => a + b * Math.log(x) };
   }
   if (method === 'power') {
-    const pos = norm.filter((p) => p.y > 0);
-    const [a, b] = polyfit(pos.map((p) => ({ x: Math.log(p.x + 1), y: Math.log(p.y) })), 1);
-    return { at: (x) => Math.exp(a) * Math.pow(nx(x) + 1, b) };
+    // y = a·x^b, fit as ln y = ln a + b·ln x on raw x and y > 0.
+    const pos = pts.filter((p) => p.x > 0 && p.y > 0);
+    if (pos.length < 2) return { points: pos };
+    const [a, b] = polyfit(pos.map((p) => ({ x: Math.log(p.x), y: Math.log(p.y) })), 1);
+    return { at: (x) => Math.exp(a) * Math.pow(x, b) };
   }
   const degree = method === 'quadratic' ? 2 : method.startsWith('polynomial') ? Math.max(1, Math.min(8, Number(method.split('-')[1]) || 2)) : 1;
   const c = polyfit(norm, degree);

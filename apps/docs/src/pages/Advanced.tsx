@@ -3,8 +3,24 @@ import {
   AreaChart,
   BarChart,
   BoxplotChart,
+  BulletChart,
+  Histogram2DChart,
+  HistogramChart,
+  RadialLineChart,
+  WaffleChart,
+  ViolinChart,
+  RidgelineChart,
+  HexbinChart,
+  ContourChart,
+  CalendarChart,
+  ParallelCoordinatesChart,
+  MarimekkoChart,
+  LollipopChart,
+  DumbbellChart,
+  SlopeChart,
   CandlestickChart,
   ChordChart,
+  ForceGraphChart,
   FunnelChart,
   GanttChart,
   HeatmapChart,
@@ -163,12 +179,19 @@ const rows = months.map((m, i) => ({ label: m, value: vals[i] }));
 
 function cases(scheme: 'light' | 'dark'): { name: string; el: (ref: React.Ref<ChartHandle>) => ReactNode }[] {
   const h = 160;
+  // Deterministic spread of values for the histograms.
+  const spread = Array.from({ length: 200 }, (_, i) => 50 + 30 * Math.sin(i * 1.7) * Math.cos(i * 0.31));
   const c = { height: h, colorScheme: scheme, hideLegend: true, skipAnimation: true } as const;
   return [
     { name: 'Bar', el: (r) => <BarChart ref={r} {...c} xAxis={[{ data: months }]} series={[{ data: vals }]} /> },
     { name: 'Line', el: (r) => <LineChart ref={r} {...c} xAxis={[{ data: months, scaleType: 'point' }]} series={[{ data: vals, lineWidth: 4 }]} /> },
     { name: 'Area', el: (r) => <AreaChart ref={r} {...c} xAxis={[{ data: months, scaleType: 'point' }]} series={[{ data: vals }]} /> },
     { name: 'Scatter', el: (r) => <ScatterChart ref={r} {...c} series={[{ data: vals.map((v, i) => ({ x: i, y: v })), markerSize: 14 }]} /> },
+    { name: 'Error bars', el: (r) => <BarChart ref={r} {...c} xAxis={[{ data: months }]} series={[{ data: vals, errorY: 3, errorBar: { lineWidth: 3, capWidth: 12 } }]} /> },
+    {
+      name: 'Streamgraph',
+      el: (r) => <AreaChart ref={r} {...c} xAxis={[{ data: months, scaleType: 'point' }]} series={[0, 1, 2].map((k) => ({ data: vals.map((v, i) => v + ((i * (k + 2)) % 7)), stack: 's', stackOffset: 'wiggle' as const }))} />,
+    },
     { name: 'Pie', el: (r) => <PieChart ref={r} {...c} series={[{ data: rows.map((d, i) => ({ id: i, value: d.value })) }]} /> },
     { name: 'Heatmap', el: (r) => <HeatmapChart ref={r} {...c} series={[{ data: months.flatMap((m, i) => ['a', 'b'].map((y, j) => [m, y, i + j])) as never }]} /> },
     { name: 'Candlestick', el: (r) => <CandlestickChart ref={r} {...c} series={[{ data: vals.map((v, i) => ({ date: months[i], open: v, close: v + 4, high: v + 6, low: v - 2 })) }]} /> },
@@ -184,6 +207,40 @@ function cases(scheme: 'light' | 'dark'): { name: string; el: (ref: React.Ref<Ch
     { name: 'Chord', el: (r) => <ChordChart ref={r} {...c} series={[{ matrix: [[0, 5, 3], [4, 0, 2], [1, 6, 0]] }]} /> },
     { name: 'Radial bars', el: (r) => <RadialBarChart ref={r} {...c} series={[{ data: rows.slice(0, 3) }]} /> },
     { name: 'Morph', el: (r) => <MorphChart ref={r} {...c} series={[{ data: rows, mode: 'donut' }]} /> },
+    { name: 'Histogram', el: (r) => <HistogramChart ref={r} {...c} series={[{ data: spread, bins: 8 }]} /> },
+    { name: 'Histogram 2D', el: (r) => <Histogram2DChart ref={r} {...c} series={[{ x: spread, y: spread.map((v, i) => v + (i % 5)), bins: 6 }]} /> },
+    { name: 'Waffle', el: (r) => <WaffleChart ref={r} {...c} series={[{ data: [40, 35, 25], rows: 10, columns: 10 }]} /> },
+    {
+      name: 'Force graph',
+      el: (r) => (
+        <ForceGraphChart
+          ref={r}
+          {...c}
+          series={[{ nodes: months.map((m, i) => ({ id: m, group: i % 2 ? 'odd' : 'even', value: vals[i] })), links: months.slice(1).map((m, i) => ({ source: m, target: months[i % 3], value: 1 + (i % 3) })), nodeSize: [8, 16], linkWidth: 4 }]}
+        />
+      ),
+    },
+    { name: 'Violin', el: (r) => <ViolinChart ref={r} {...c} series={[{ data: spread.map((v, i) => ({ category: months[i % 3], value: v })) }]} /> },
+    { name: 'Ridgeline', el: (r) => <RidgelineChart ref={r} {...c} series={[{ data: spread.map((v, i) => ({ category: months[i % 3], value: v })) }]} /> },
+    { name: 'Hexbin', el: (r) => <HexbinChart ref={r} {...c} series={[{ data: spread.map((v, i) => ({ x: v, y: v + (i % 7) })), bins: 8 }]} /> },
+    { name: 'Contour', el: (r) => <ContourChart ref={r} {...c} series={[{ data: spread.map((v, i) => ({ x: v, y: v + (i % 7) })), thresholds: 5 }]} /> },
+    { name: 'Calendar', el: (r) => <CalendarChart ref={r} {...c} series={[{ data: spread.map((v, i) => ({ date: `2024-01-${String((i % 28) + 1).padStart(2, '0')}`, value: v })) }]} /> },
+    { name: 'Parallel', el: (r) => <ParallelCoordinatesChart ref={r} {...c} series={[{ data: vals.map((v, i) => ({ a: v, b: i, c: v * 2 - i })) }]} /> },
+    {
+      name: 'Marimekko',
+      el: (r) => (
+        <MarimekkoChart
+          ref={r}
+          {...c}
+          series={[{ data: [{ category: 'N', segment: 'a', value: 3 }, { category: 'N', segment: 'b', value: 5 }, { category: 'S', segment: 'a', value: 7 }, { category: 'S', segment: 'b', value: 1 }] }]}
+        />
+      ),
+    },
+    { name: 'Lollipop', el: (r) => <LollipopChart ref={r} {...c} series={[{ data: rows.map((d) => ({ category: d.label, value: d.value })) }]} /> },
+    { name: 'Dumbbell', el: (r) => <DumbbellChart ref={r} {...c} series={[{ data: [{ category: 'A', start: 4, end: 9 }, { category: 'B', start: 6, end: 2 }] }]} /> },
+    { name: 'Slope', el: (r) => <SlopeChart ref={r} {...c} series={[{ data: [{ label: 'A', start: 4, end: 9 }, { label: 'B', start: 6, end: 2 }] }]} /> },
+    { name: 'Bullet', el: (r) => <BulletChart ref={r} {...c} series={[{ data: [{ label: 'Revenue', value: 820, target: 900 }, { label: 'Profit', value: 310, target: 250 }] }]} /> },
+    { name: 'Radial line', el: (r) => <RadialLineChart ref={r} {...c} series={[{ angles: months, data: vals, area: true }]} /> },
     {
       name: 'Map',
       el: (r) => (
@@ -248,12 +305,12 @@ export function SelfTestPage() {
 
   const passed = Object.values(results).filter((r) => r.ok).length;
   return (
-    <Page title="Rendering self-test" lede="Renders every chart type with the active renderer (WebGPU, WebGL2, D3 SVG or D3 Canvas), reads the pixels back, and checks the vector export. Switch the renderer in the top bar and re-run.">
+    <Page title="Rendering self-test" lede="Renders every 2D chart type with the active renderer (WebGPU, WebGL2, D3 SVG or D3 Canvas), reads the pixels back, and checks the vector export. Sparklines and gauges are covered by the line, bar and radial cases they are built on; 3D charts have their own pages. Switch the renderer in the top bar and re-run.">
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 12 }}>
         <button className="btn" data-primary onClick={run} disabled={running}>
           {running ? 'Running…' : 'Run self-test'}
         </button>
-        <span className="pill" data-ok={passed === list.length} data-testid="selftest-summary">
+        <span className="pill" data-ok={passed === list.length} data-state={running ? 'running' : Object.keys(results).length === list.length ? 'done' : 'idle'} data-testid="selftest-summary">
           {activeBackend ? (BACKEND_LABELS[activeBackend as SiteBackend] ?? activeBackend) : 'Renderer'}: {passed}/{list.length} passed
         </span>
       </div>

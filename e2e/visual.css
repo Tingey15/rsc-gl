@@ -1,0 +1,10 @@
+/* Applied while e2e/visual.spec.ts takes screenshots (toHaveScreenshot stylePath). */
+
+/* The sticky top bar would be painted over tall element screenshots; static keeps the same layout. */
+.topbar { position: static !important; }
+
+/* Time-dependent: the frame-rate counter. */
+.fps-pill { visibility: hidden !important; }
+
+/* Self-test status (coverage percentage and SVG mark count): its text and width vary between runs. */
+[data-testid^='selftest-']:not([data-testid='selftest-summary']) { visibility: hidden !important; }

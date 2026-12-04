@@ -24,6 +24,7 @@ const threeDMoreModule = () => import('./pages/ThreeDMore');
 const whyGpuModule = () => import('./pages/WhyGpu');
 const histogramModule = () => import('./pages/Histogram');
 const marqueeModule = () => import('./pages/Marquee');
+const linkedChartsModule = () => import('./pages/LinkedCharts');
 const benchmarkModule = () => import('./pages/Benchmark');
 const dashboardModule = () => import('./pages/Dashboard');
 const twoToThreeModule = () => import('./pages/TwoToThree');
@@ -31,6 +32,9 @@ const showcaseModule = () => import('./pages/Showcase');
 const guidesModule = () => import('./pages/Guides');
 const d3Module = () => import('./pages/D3Renderers');
 const waffleModule = () => import('./pages/Waffle');
+const forceGraphModule = () => import('./pages/ForceGraph');
+const statChartsModule = () => import('./pages/StatCharts');
+const browserSupportModule = () => import('./pages/BrowserSupport');
 
 export interface RouteDef {
   path: string;
@@ -63,6 +67,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/why-gpu', title: 'Choosing a renderer', group: 'Getting started', badge: 'New', component: page(whyGpuModule, 'WhyGpuPage') },
   { path: '/d3', title: 'D3 renderers (SVG & Canvas)', group: 'Getting started', badge: 'New', component: page(d3Module, 'D3RenderersPage') },
   { path: '/benchmark', title: 'Benchmark vs SVG / Canvas', group: 'Getting started', badge: 'Live', component: page(benchmarkModule, 'BenchmarkPage') },
+  { path: '/guides/browser-support', title: 'Browser support & CSP', group: 'Getting started', badge: 'New', component: page(browserSupportModule, 'BrowserSupportPage') },
   { path: '/dashboard', title: 'Demo dashboard', group: 'Getting started', badge: 'New', support: d3Partial('The 3D bars card needs WebGPU or WebGL2; on D3 it shows a notice. Every other chart renders on all four.'), component: page(dashboardModule, 'DashboardPage') },
   { path: '/showcase', title: 'Showcase', group: 'Getting started', support: all('Density-map binning uses a WebGPU compute shader when the renderer is WebGPU; WebGL2 and the D3 renderers bin in a Web Worker.', 'D3 SVG draws one element per mark, so the larger workloads build a much bigger DOM than the GPU renderers.'), component: page(showcaseModule, 'ShowcasePage') },
 
@@ -81,6 +86,13 @@ export const ROUTES: RouteDef[] = [
   { path: '/charts/boxplot', title: 'Boxplot', group: 'Charts', badge: 'New', support: all(), component: page(moreChartsModule, 'BoxplotPage') },
   { path: '/charts/histogram', title: 'Histogram', group: 'Charts', badge: 'New', support: all(), component: page(histogramModule, 'HistogramPage') },
   { path: '/charts/waffle', title: 'Waffle', group: 'Charts', badge: 'New', support: all(CPU_MOTION), component: page(waffleModule, 'WafflePage') },
+  { path: '/charts/force-graph', title: 'Force-directed graph', group: 'Charts', badge: 'New', support: all(CPU_MOTION), component: page(forceGraphModule, 'ForceGraphPage') },
+  { path: '/charts/violin-ridgeline', title: 'Violin & ridgeline', group: 'Charts', badge: 'New', support: all(), component: page(statChartsModule, 'DistributionsPage') },
+  { path: '/charts/hexbin-contour', title: 'Hexbin & contour', group: 'Charts', badge: 'New', support: all(), component: page(statChartsModule, 'DensityPage') },
+  { path: '/charts/calendar', title: 'Calendar heatmap', group: 'Charts', badge: 'New', support: all(), component: page(statChartsModule, 'CalendarPage') },
+  { path: '/charts/parallel-coordinates', title: 'Parallel coordinates', group: 'Charts', badge: 'New', support: all(), component: page(statChartsModule, 'ParallelPage') },
+  { path: '/charts/marimekko', title: 'Marimekko', group: 'Charts', badge: 'New', support: all(), component: page(statChartsModule, 'MarimekkoPage') },
+  { path: '/charts/lollipop-dumbbell-slope', title: 'Lollipop, dumbbell & slope', group: 'Charts', badge: 'New', support: all(), component: page(statChartsModule, 'ComparisonsPage') },
   { path: '/charts/funnel', title: 'Funnel & pyramid', group: 'Hierarchy & flow', support: all(), component: page(moreChartsModule, 'FunnelPage') },
   { path: '/charts/treemap', title: 'Treemap', group: 'Hierarchy & flow', support: all(), component: page(moreChartsModule, 'TreemapPage') },
   { path: '/charts/sunburst', title: 'Sunburst', group: 'Hierarchy & flow', support: all(), component: page(moreChartsModule, 'SunburstPage') },
@@ -112,6 +124,7 @@ export const ROUTES: RouteDef[] = [
   { path: '/features/interaction', title: 'Highlighting & zoom', group: 'Features', support: all(), component: page(featuresModule, 'InteractionPage') },
   { path: '/features/zoom-marquee', title: 'Zoom, marquee & crosshair', group: 'Features', badge: 'New', support: all(), component: page(moreChartsModule, 'ZoomMarqueePage') },
   { path: '/features/marquee', title: 'Marquee zoom & selection', group: 'Features', badge: 'New', support: all(), component: page(marqueeModule, 'MarqueePage') },
+  { path: '/features/linked-charts', title: 'Linked charts', group: 'Features', badge: 'New', support: all(), component: page(linkedChartsModule, 'LinkedChartsPage') },
   { path: '/features/annotations', title: 'Annotations', group: 'Features', badge: 'New', support: all(), component: page(moreChartsModule, 'AnnotationsPage') },
   { path: '/features/point-annotations', title: 'Point annotations', group: 'Features', badge: 'New', support: all(), component: page(compositionModule, 'PointAnnotationsPage') },
   { path: '/features/axis-extras', title: 'Grouped axes & thumbnails', group: 'Features', badge: 'New', support: all(), component: page(compositionModule, 'AxisExtrasPage') },

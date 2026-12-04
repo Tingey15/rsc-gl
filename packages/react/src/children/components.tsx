@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
-import type { AxisAnnotation as AxisAnnotationSpec, AxisGroupLevel, CurveType, Datum, LineType, LineWidth, NumberFormat, SymbolShape, SymbolSize, TimeGranularity, ToolbarOptions } from '@rsc-gl/core';
+import type { AxisAnnotation as AxisAnnotationSpec, AxisBreak, AxisGroupLevel, CurveType, ErrorBarOptions, ErrorInput, StackOffset, Datum, LineType, LineWidth, NumberFormat, SymbolShape, SymbolSize, TimeGranularity, ToolbarOptions } from '@rsc-gl/core';
 export type { NumberFormat };
 
 /**
@@ -62,6 +62,12 @@ export interface BarProps extends MarkEvents, TrellisProps {
   dualMetricAxis?: boolean;
   /** Shows the value next to each bar. */
   showValues?: boolean;
+  /** Error / interval on the value (a ± number, a field name, per-row values or `{ low, high }` fields). */
+  errorY?: ErrorInput;
+  /** Error / interval on the x value (horizontal bars). */
+  errorX?: ErrorInput;
+  /** Look of the error bars (cap width, line width, color, opacity). */
+  errorBar?: ErrorBarOptions;
   children?: ReactNode;
 }
 
@@ -93,6 +99,16 @@ export interface LineProps extends MarkEvents, TrellisProps {
   metricAxis?: string;
   /** Draws the last series against a second metric axis on the right. */
   dualMetricAxis?: boolean;
+  /** Error / interval on the value (a ± number, a field name, per-row values or `{ low, high }` fields). */
+  errorY?: ErrorInput;
+  /** Error / interval on the x value. */
+  errorX?: ErrorInput;
+  /** Look of the error bars (cap width, line width, color, opacity). */
+  errorBar?: ErrorBarOptions;
+  /** How `errorY` is drawn: 'bars' (default, whiskers with caps) or 'band' (a shaded interval). */
+  errorStyle?: 'bars' | 'band';
+  /** Baseline of stacked lines: 'zero' (default), 'expand' (shares of 100%), 'wiggle' or 'silhouette'. */
+  stackOffset?: StackOffset;
   children?: ReactNode;
 }
 
@@ -106,6 +122,8 @@ export interface AreaProps extends MarkEvents, TrellisProps {
   opacity?: number;
   scaleType?: 'time' | 'linear' | 'point';
   interpolate?: LineProps['interpolate'];
+  /** Baseline of the stack: 'zero' (default), 'expand' (shares of 100%), 'wiggle' or 'silhouette' (streamgraph). */
+  stackOffset?: StackOffset;
   children?: ReactNode;
 }
 
@@ -122,6 +140,12 @@ export interface ScatterProps extends MarkEvents, TrellisProps {
   lineWidth?: number;
   /** Outline color of the points. */
   stroke?: string;
+  /** Error / interval on the value (a ± number, a field name, per-row values or `{ low, high }` fields). */
+  errorY?: ErrorInput;
+  /** Error / interval on the x value. */
+  errorX?: ErrorInput;
+  /** Look of the error bars (cap width, line width, color, opacity). */
+  errorBar?: ErrorBarOptions;
   children?: ReactNode;
 }
 
@@ -165,6 +189,11 @@ export interface AxisProps {
   baseline?: boolean;
   labelFormat?: 'linear' | 'percentage' | 'duration' | 'time';
   granularity?: TimeGranularity;
+  /**
+   * Time axes: IANA time zone for ticks and labels (e.g. 'America/New_York').
+   * Default: local time (UTC for utc axes). Unknown names warn once and keep the default.
+   */
+  timeZone?: string;
   /** Default 'shortNumber'. */
   numberFormat?: NumberFormat;
   /** Currency for the currency number formats, e.g. 'EUR'. */
@@ -196,6 +225,8 @@ export interface AxisProps {
   zoom?: boolean;
   /** Multi-level category labels (see also `AxisGroup`). */
   groups?: AxisGroupLevel[];
+  /** Ranges skipped by the axis (a broken axis), e.g. `[{ from: 100, to: 900 }]`. */
+  breaks?: AxisBreak[];
   children?: ReactNode;
 }
 

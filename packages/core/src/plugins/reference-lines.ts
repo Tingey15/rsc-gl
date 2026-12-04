@@ -34,8 +34,11 @@ export function referenceLinesPlugin(): ChartPlugin {
   const ensure = (d: GpuDevice) => {
     if (device === d && areasBack) return;
     device = d;
-    areasBack = new RectMark(d);
-    areasFront = new RectMark(d);
+    // On a device change the marks move over (releasing the old device's resources and keeping their items).
+    if (areasBack) areasBack.setDevice(d);
+    else areasBack = new RectMark(d);
+    if (areasFront) areasFront.setDevice(d);
+    else areasFront = new RectMark(d);
     lines.forEach((l) => l.setDevice(d));
   };
 
@@ -197,6 +200,9 @@ export function referenceLinesPlugin(): ChartPlugin {
       lines = [];
       areasBack?.destroy();
       areasFront?.destroy();
+      areasBack = null;
+      areasFront = null;
+      device = null;
     },
   };
 }

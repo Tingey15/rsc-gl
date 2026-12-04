@@ -1,11 +1,12 @@
 import type { GpuBuffer, GpuDevice, GpuPipeline, GpuUniforms, PipelineDescriptor, RenderPass } from '@rsc-gl/gpu';
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { EASING_ID, ease, localProgress, type TransitionOptions } from '../animation/easing';
-import { COMMON_UNIFORMS, GLSL_LIB, WGSL_LIB } from './shader-lib';
+import { COMMON_UNIFORMS, GLSL_LIB, IDENTITY_VIEW, WGSL_LIB } from './shader-lib';
 import { packColor, type FrameState } from './instance-mark';
 import { morphSource } from './morph-source';
 import { num, trianglesPath } from '../svg/svg';
 import { hlFade, NO_HIGHLIGHT, nodesToString, paintAttrs, type HighlightState, type SvgNode } from '../svg/nodes';
+import { canPrepareGpu } from '../engine/vector';
 
 /**
  * A keyed triangle mesh (funnels, ribbons, radar fills, map regions…).
@@ -47,7 +48,7 @@ layout(location = 4) in float a_delay;
 out vec4 v_color;
 void main() {
   float t = localT(a_delay);
-  vec2 p = mix(a_pos.zw, a_pos.xy, t);
+  vec2 p = viewPx(mix(a_pos.zw, a_pos.xy, t));
   vec4 c = mix(a_colorFrom, a_colorTo, t);
   float m = hlMatch(a_key);
   v_color = vec4(c.rgb + m * 0.06, c.a * fadeFor(a_key) * u.opacity);
@@ -72,7 +73,7 @@ struct VsOut { @builtin(position) position: vec4f, @location(0) color: vec4f };
 fn vs_main(@location(0) pos: vec4f, @location(1) colorTo: vec4f, @location(2) colorFrom: vec4f, @location(3) key: vec2f, @location(4) delay: f32) -> VsOut {
   var o: VsOut;
   let t = localT(delay);
-  let p = mix(pos.zw, pos.xy, t);
+  let p = viewPx(mix(pos.zw, pos.xy, t));
   let c = mix(colorFrom, colorTo, t);
   let m = hlMatch(key);
   o.color = vec4f(c.rgb + vec3f(m * 0.06), c.a * fadeFor(key) * u.opacity);
@@ -182,6 +183,8 @@ export class MeshMark {
     this.transition = transition;
     this.start = now;
     this.dirty = true;
+    // Request the (shared, cached) pipeline now: programs then compile while layout finishes.
+    if (!this.pipeline && next.length > 0 && canPrepareGpu(this.device)) this.ensure();
   }
 
   isAnimating(now: number): boolean {
@@ -303,6 +306,7 @@ export class MeshMark {
     u.set('resolution', [frame.width, frame.height]);
     u.set('dpr', frame.dpr);
     u.set('opacity', this.opacity);
+    u.set('view', frame.view ?? IDENTITY_VIEW);
     pass.draw({ pipeline: this.pipeline!, uniforms: u, vertexBuffers: { vertex: this.buffer! }, vertexCount: this.vertexCount });
   }
 

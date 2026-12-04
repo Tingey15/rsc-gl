@@ -1,7 +1,9 @@
-import { forwardRef, type ForwardRefExoticComponent, type RefAttributes } from 'react';
+import { forwardRef, useMemo, useRef, useState, type ForwardRefExoticComponent, type RefAttributes } from 'react';
 import {
   boxplotSeries,
   bulletSeries,
+  drilldownPlugin,
+  type DrilldownBreadcrumbOptions,
   candlestickSeries,
   chordSeries,
   funnelSeries,
@@ -170,14 +172,74 @@ export const Histogram2DChart = /*#__PURE__*/ seriesChart<Histogram2DSeriesOptio
 
 /* Standalone layouts */
 export const FunnelChart = /*#__PURE__*/ seriesChart<FunnelSeriesOptions>(funnelSeries, 'FunnelChart', { legend: { position: 'right' }, noGrid: true });
-export const TreemapChart = /*#__PURE__*/ seriesChart<TreemapSeriesOptions>(treemapSeries, 'TreemapChart', { legend: { position: 'bottom' }, noGrid: true });
+
+/** Drilldown settings of `TreemapChart` / `SunburstChart` (`drilldown={true}` uses the defaults). */
+export interface DrilldownProp {
+  /** Controlled path: node names from the root's children down. Update it from `onDrill`. */
+  path?: string[];
+  /** Starting path when uncontrolled. Default `[]` (the whole hierarchy). */
+  defaultPath?: string[];
+  /** Called with the new path after every drill (click, breadcrumb, Backspace / Escape, Enter). */
+  onDrill?: (path: string[]) => void;
+  /** The breadcrumb above the plot; false hides it. Fixed when the chart mounts. */
+  breadcrumb?: boolean | DrilldownBreadcrumbOptions;
+}
+
+type HierarchyProps<O> = CommonChartProps & {
+  series: NoType<O>[];
+  /**
+   * Click a node to zoom into it, with an accessible breadcrumb (and Backspace / Escape) to go back up;
+   * tiles and arcs morph between levels. Drives the first series through its `focus` option.
+   */
+  drilldown?: boolean | DrilldownProp;
+};
+
+/** Adds the `drilldown` prop: the path is React state (or controlled), passed to the first series as `focus`. */
+function withDrilldown<O extends { focus?: string[]; cursor?: string }>(Base: ForwardRefExoticComponent<CommonChartProps & { series: NoType<O>[] } & RefAttributes<ChartHandle>>, displayName: string) {
+  const C = forwardRef<ChartHandle, HierarchyProps<O>>(function HierarchyChart({ drilldown, ...p }, ref) {
+    const cfg = drilldown === true ? {} : drilldown || null;
+    const [own, setOwn] = useState<string[]>(() => cfg?.defaultPath ?? []);
+    const latest = useRef(cfg);
+    latest.current = cfg;
+    const enabled = !!cfg;
+    const plugin = useMemo(
+      () =>
+        enabled
+          ? drilldownPlugin({
+              breadcrumb: latest.current?.breadcrumb,
+              setPath: (next) => {
+                if (latest.current?.path === undefined) setOwn(next);
+              },
+              onDrill: (next) => latest.current?.onDrill?.(next),
+            })
+          : null,
+      [enabled],
+    );
+    if (!cfg || !plugin) return <Base ref={ref} {...p} />;
+    const path = cfg.path ?? own;
+    const series = p.series.map((s, i) => (i === 0 ? { cursor: 'pointer', ...s, focus: path } : s));
+    return <Base ref={ref} {...p} series={series} plugins={[...(p.plugins ?? []), plugin]} />;
+  });
+  C.displayName = displayName;
+  return C;
+}
+
+/** Hierarchy as nested rectangles. `drilldown` zooms into clicked groups with a breadcrumb back up. */
+export const TreemapChart = /*#__PURE__*/ withDrilldown<TreemapSeriesOptions>(
+  /*#__PURE__*/ seriesChart<TreemapSeriesOptions>(treemapSeries, 'TreemapChartBase', { legend: { position: 'bottom' }, noGrid: true }),
+  'TreemapChart',
+);
 export const SankeyChart = /*#__PURE__*/ seriesChart<SankeySeriesOptions>(sankeySeries, 'SankeyChart', { legend: false, noGrid: true });
 export const VennChart = /*#__PURE__*/ seriesChart<VennSeriesOptions>(vennSeries, 'VennChart', { noGrid: true });
 export const BulletChart = /*#__PURE__*/ seriesChart<BulletSeriesOptions>(bulletSeries, 'BulletChart', { legend: false, noGrid: true });
 
 /* Polar */
 export const RadarChart = /*#__PURE__*/ seriesChart<RadarSeriesOptions>(radarSeries, 'RadarChart', { noGrid: true });
-export const SunburstChart = /*#__PURE__*/ seriesChart<SunburstSeriesOptions>(sunburstSeries, 'SunburstChart', { legend: { position: 'right' }, noGrid: true });
+/** Hierarchy as concentric rings. `drilldown` zooms into clicked arcs; the center goes back up. */
+export const SunburstChart = /*#__PURE__*/ withDrilldown<SunburstSeriesOptions>(
+  /*#__PURE__*/ seriesChart<SunburstSeriesOptions>(sunburstSeries, 'SunburstChartBase', { legend: { position: 'right' }, noGrid: true }),
+  'SunburstChart',
+);
 export const ChordChart = /*#__PURE__*/ seriesChart<ChordSeriesOptions>(chordSeries, 'ChordChart', { legend: { position: 'right' }, noGrid: true });
 export const RadialBarChart = /*#__PURE__*/ seriesChart<RadialBarSeriesOptions>(radialBarSeries, 'RadialBarChart', { legend: { position: 'right' }, noGrid: true });
 export const MapChart = /*#__PURE__*/ seriesChart<MapSeriesOptions>(mapSeries, 'MapChart', { legend: { position: 'bottom' }, noGrid: true });

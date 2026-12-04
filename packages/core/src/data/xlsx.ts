@@ -80,7 +80,21 @@ export function zipStore(files: { name: string; data: Uint8Array }[]): Uint8Arra
   return out;
 }
 
-const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/**
+ * Characters XML 1.0 does not allow anywhere in a document: control characters other than tab, newline and
+ * carriage return, U+FFFE, U+FFFF and unpaired surrogates. Spreadsheet applications report a workbook that
+ * holds one as damaged, so they are dropped.
+ */
+// eslint-disable-next-line no-control-regex
+const XML_ILLEGAL = /[\x00-\x08\x0B\x0C\x0E-\x1F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const esc = (t: string) => t.replace(XML_ILLEGAL, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Inline text element; leading or trailing whitespace is kept with xml:space="preserve". */
+const textEl = (t: string) => {
+  const e = esc(t);
+  return /^\s|\s$/.test(e) ? `<t xml:space="preserve">${e}</t>` : `<t>${e}</t>`;
+};
 
 /** Column letters for a zero-based index (0 → A, 26 → AA). */
 const col = (i: number): string => (i < 26 ? String.fromCharCode(65 + i) : col(Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26)));
@@ -91,11 +105,11 @@ export function toXlsx(columns: string[], rows: unknown[][], sheetName = 'Chart'
     const ref = `${col(c)}${r}`;
     if (typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}"><v>${v}</v></c>`;
     if (v === null || v === undefined || v === '') return '';
-    return `<c r="${ref}" t="inlineStr"><is><t>${esc(String(v))}</t></is></c>`;
+    return `<c r="${ref}" t="inlineStr"><is>${textEl(String(v))}</is></c>`;
   };
   const all = [columns, ...rows];
   const sheetRows = all.map((r, i) => `<row r="${i + 1}">${r.map((v, j) => cell(v, i + 1, j)).join('')}</row>`).join('');
-  const name = esc(sheetName.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet1');
+  const name = esc(sheetName.replace(XML_ILLEGAL, '').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet1');
   const files: Record<string, string> = {
     '[Content_Types].xml':
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',

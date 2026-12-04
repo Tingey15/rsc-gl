@@ -7,7 +7,7 @@ export type ToWorker =
   | { type: 'resize'; width: number; height: number; dpr: number }
   | { type: 'pointer'; x: number; y: number }
   | { type: 'leave' }
-  | { type: 'append'; seriesIndex: number; values: unknown[]; maxPoints?: number }
+  | { type: 'append'; seriesIndex: number; values: unknown[]; maxPoints?: number; x?: unknown[] }
   | { type: 'dispose' };
 
 export interface WorkerTooltip {
@@ -49,4 +49,27 @@ export function cloneable<T>(value: T): T {
     return out;
   };
   return walk(value) as T;
+}
+
+/**
+ * The array buffers behind typed arrays in `value`, for `postMessage`'s transfer list:
+ * moved to the worker instead of copied. Shared and empty (or already detached) buffers
+ * are left out; a buffer behind several views is listed once.
+ */
+export function transferables(value: unknown): ArrayBuffer[] {
+  const out = new Set<ArrayBuffer>();
+  const seen = new WeakSet<object>();
+  const walk = (v: unknown): void => {
+    if (v === null || typeof v !== 'object' || seen.has(v)) return;
+    seen.add(v);
+    if (ArrayBuffer.isView(v)) {
+      const b = v.buffer;
+      if (b instanceof ArrayBuffer && b.byteLength > 0) out.add(b);
+      return;
+    }
+    if (v instanceof ArrayBuffer || v instanceof Date) return;
+    for (const x of Array.isArray(v) ? v : Object.values(v)) walk(x);
+  };
+  walk(value);
+  return [...out];
 }

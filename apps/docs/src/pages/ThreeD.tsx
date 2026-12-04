@@ -9,7 +9,7 @@ import { CodeBlock } from '../components/highlight';
 
 const intro = (
   <Callout>
-    Drag to orbit, scroll to zoom, and use the arrow keys when the chart is focused. Grid walls flip to the far side of the box as the camera moves, so
+    Drag to orbit, Ctrl / ⌘ + scroll (or click, then scroll) or pinch to zoom, and use the arrow keys when the chart is focused. Grid walls flip to the far side of the box as the camera moves, so
     data is never hidden behind a wall. 3D charts share the same GPU device and frame loop as 2D charts.
   </Callout>
 );

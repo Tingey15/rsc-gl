@@ -1,4 +1,4 @@
-import { forwardRef } from 'react';
+import { forwardRef, useMemo } from 'react';
 import {
   areaSeries,
   barSeries,
@@ -21,6 +21,7 @@ import {
 } from '@rsc-gl/core';
 import { GLChart, type ChartHandle } from '../GLChart';
 import { commonOptions, withPlugins, type CommonChartProps } from './common';
+import { useColorScheme } from '../group';
 
 type WithoutType<T> = Omit<T, 'type'> & { type?: T extends { type: infer K } ? K : never };
 
@@ -149,20 +150,24 @@ export interface SparkLineChartProps {
   showHighlight?: boolean;
   valueFormatter?: (v: number | null) => string;
   yAxis?: { min?: number; max?: number };
-  colorScheme?: 'light' | 'dark';
+  /** 'auto' follows the system setting. */
+  colorScheme?: 'light' | 'dark' | 'auto';
   className?: string;
 }
 
 const SPARK_TYPES = [lineSeries, barSeries];
 
 export function SparkLineChart(p: SparkLineChartProps) {
+  // One index per point; the same array while the length holds, so a re-render with equal data does not relayout.
+  const n = p.data.length;
+  const indices = useMemo(() => Array.from({ length: n }, (_, i) => i), [n]);
   const series: SeriesOptions =
     p.plotType === 'bar'
       ? { type: 'bar', data: p.data, color: p.color, borderRadius: 1, valueFormatter: p.valueFormatter ? (v) => p.valueFormatter!(v) : undefined }
       : { type: 'line', data: p.data, color: p.color, area: p.area, gradient: p.area, curve: p.curve ?? 'linear', lineWidth: 1.5, valueFormatter: p.valueFormatter ? (v) => p.valueFormatter!(v) : undefined };
   const options: ChartOptions = {
     series: [series],
-    xAxis: [{ position: 'none', scaleType: p.plotType === 'bar' ? 'band' : 'point', data: p.data.map((_, i) => i), categoryGapRatio: 0.25 }],
+    xAxis: [{ position: 'none', scaleType: p.plotType === 'bar' ? 'band' : 'point', data: indices, categoryGapRatio: 0.25 }],
     yAxis: [{ position: 'none', min: p.yAxis?.min, max: p.yAxis?.max, domainLimit: 'strict' }],
     grid: { horizontal: false, vertical: false },
     margin: { top: 3, right: 3, bottom: 3, left: 3 },
@@ -193,7 +198,8 @@ export interface GaugeProps {
   trackColor?: string;
   width?: number | `${number}%`;
   height?: number;
-  colorScheme?: 'light' | 'dark';
+  /** 'auto' follows the system setting. */
+  colorScheme?: 'light' | 'dark' | 'auto';
   className?: string;
   /** Accessible name of the meter, e.g. "CPU load". Default "Gauge". */
   label?: string;
@@ -203,6 +209,7 @@ export function Gauge(p: GaugeProps) {
   const min = p.valueMin ?? 0;
   const max = p.valueMax ?? 100;
   const v = Math.max(min, Math.min(max, p.value ?? min));
+  const scheme = useColorScheme(p.colorScheme);
   const text = typeof p.text === 'function' ? p.text({ value: p.value, valueMin: min, valueMax: max }) : (p.text ?? (p.value === null ? '–' : String(p.value)));
   const options: ChartOptions = {
     series: [
@@ -210,7 +217,7 @@ export function Gauge(p: GaugeProps) {
         type: 'pie',
         data: [
           { id: 'value', label: 'Value', value: v - min, color: p.color ?? '#3b6fe0' },
-          { id: 'rest', label: 'Remaining', value: max - v, color: p.trackColor ?? (p.colorScheme === 'dark' ? 'gray-300' : 'gray-150') },
+          { id: 'rest', label: 'Remaining', value: max - v, color: p.trackColor ?? (scheme === 'dark' ? 'gray-300' : 'gray-150') },
         ],
         startAngle: p.startAngle ?? -110,
         endAngle: p.endAngle ?? 110,

@@ -2,6 +2,28 @@
   "name": "@rsc-gl/core",
   "version": "0.1.0",
   "description": "Framework-agnostic charting engine: WebGPU, WebGL2 and D3 (SVG / Canvas) renderers.",
+  "keywords": [
+    "charts",
+    "chart",
+    "data-visualization",
+    "dataviz",
+    "webgpu",
+    "webgl2",
+    "d3",
+    "svg",
+    "canvas",
+    "visualization"
+  ],
+  "homepage": "https://tingey15.github.io/rsc-gl/",
+  "bugs": {
+    "url": "https://github.com/Tingey15/rsc-gl/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tingey15/rsc-gl.git",
+    "directory": "packages/core"
+  },
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -36,14 +58,20 @@
       "types": "./dist/plugins/*.d.ts",
       "@rsc-gl/source": "./src/plugins/*.ts",
       "default": "./dist/plugins/*.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
-    "src"
+    "!dist/**/__tests__",
+    "!dist/**/*.test.*",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.map"
   ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b && node ../../scripts/fix-dist-imports.mjs",
+    "prepack": "node ../../scripts/pack-manifest.mjs clean && npm run build && node ../../scripts/pack-manifest.mjs prepack",
+    "postpack": "node ../../scripts/pack-manifest.mjs postpack"
   },
   "dependencies": {
     "@rsc-gl/gpu": "0.1.0",
@@ -63,5 +91,8 @@
     "d3-time": "^3.1.1",
     "d3-time-format": "^4.1.1",
     "earcut": "^3.2.4"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

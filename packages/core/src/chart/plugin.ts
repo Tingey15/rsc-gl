@@ -41,7 +41,28 @@ export interface ChartPlugin {
   onPointerDown?(e: PointerEvent, p: PlotPoint): boolean | void;
   onPointerMove?(e: PointerEvent, p: PlotPoint): boolean | void;
   onPointerUp?(e: PointerEvent, p: PlotPoint): boolean | void;
+  /**
+   * Wheel over the plot. Return true only when the wheel changed something: the chart then calls
+   * `preventDefault()`; otherwise the page scrolls. The chart listens for wheel events only while some
+   * plugin implements this hook.
+   */
   onWheel?(e: WheelEvent, p: PlotPoint): boolean | void;
+  /**
+   * The pointer of a drag was cancelled (the browser took over the touch for scrolling, capture was lost)
+   * or a second finger turned the drag into a pinch. Reset drag state without committing it.
+   */
+  onPointerCancel?(e: PointerEvent): void;
+  /**
+   * Two-pointer touch gesture: 'start' when the second finger goes down, 'move' as either moves, 'end'
+   * when one lifts (the other is then ignored until it lifts too). Points are in plot pixels.
+   * Return true from 'start' to own the gesture.
+   */
+  onPinch?(phase: 'start' | 'move' | 'end', points: [PlotPoint, PlotPoint]): boolean | void;
+  /**
+   * The CSS `touch-action` the plugin needs on the plot while active: 'none' when it drags in any
+   * direction, 'pan-y' when it only drags horizontally (vertical swipes still scroll the page).
+   */
+  touchAction?(chart: Chart): 'none' | 'pan-y' | undefined;
   onDoubleClick?(e: MouseEvent, p: PlotPoint): boolean | void;
   onKeyDown?(e: KeyboardEvent): boolean | void;
   /** For drag plugins (marquee): the key needed to start a drag. Others yield plain drags to it. */
@@ -53,5 +74,7 @@ export interface ChartPlugin {
   /** Extra space (px) the plugin needs right of the plot. */
   reserveRight?(chart: Chart): number;
   setDevice?(device: GpuDevice): void;
+  /** Plugins that keep a selection (the marquee) drop it; true when there was one. Called by `Chart.clearMarquee()`. */
+  clearSelection?(): boolean;
   destroy?(): void;
 }

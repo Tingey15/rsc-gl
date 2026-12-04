@@ -50,6 +50,46 @@ export interface Glyph {
   advance: number;
 }
 
+/** A shelf of glyphs (all glyphs share one height, so shelves are fixed slots). */
+interface Row {
+  y: number;
+  /** Next free x. */
+  x: number;
+  glyphs: string[];
+  /** `tick` of the last `ensure` / `layout` that used one of its glyphs (LRU). */
+  used: number;
+  /** `version` that last wrote it. */
+  written: number;
+}
+
+type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+/**
+ * Glyphs are rasterized on a small canvas: a DOM canvas on the page, an `OffscreenCanvas`
+ * in workers (no `document`).
+ */
+function scratchContext(width: number, height: number): Ctx2D {
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    return c.getContext('2d', { willReadFrequently: true })!;
+  }
+  return new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!;
+}
+
+/**
+ * Shelf-packed SDF glyph atlas (single channel, `width` x `height` texels in `data`).
+ *
+ * The atlas doubles its height as glyphs are added, up to `maxSize` (pass the device's
+ * `limits.maxTextureSize`); after that the least recently used shelves are evicted and
+ * reused. For texture uploads:
+ * - `sizeVersion` changes when the atlas grows: re-create the texture at the new size;
+ * - otherwise `changedRows(lastVersion)` gives the band of rows written since a `version`
+ *   you uploaded, to update just that region (`GpuTexture.writeRegion`);
+ * - `evictions` changes when glyphs were evicted: glyph rects laid out before may now
+ *   hold other glyphs, so lay text out again.
+ */
 export class GlyphAtlas {
   readonly fontSize = 40;
   readonly buffer = 6;
@@ -58,23 +98,44 @@ export class GlyphAtlas {
   width = 1024;
   height = 256;
   data: Uint8Array;
+  /** Increments whenever glyph texels change. */
   version = 0;
+  /** Increments whenever `width` / `height` (and `data`) are re-allocated. */
+  sizeVersion = 0;
+  /** Number of shelves evicted so far (see the class notes). */
+  evictions = 0;
   private glyphs = new Map<string, Glyph>();
-  private ctx: CanvasRenderingContext2D;
-  private shelfX = 0;
-  private shelfY = 0;
-  private shelfH = 0;
+  private glyphRow = new Map<string, Row>();
+  private rows: Row[] = [];
+  private current: Row | null = null;
+  private nextY = 0;
+  private tick = 0;
+  /** `version` at the last re-allocation. */
+  private resizedAt = 0;
+  private ctx: Ctx2D;
 
-  constructor(private readonly fontFamily = 'Inter, system-ui, sans-serif', private readonly fontWeight = '500') {
+  /**
+   * @param maxSize Largest texture edge the atlas may grow to (default 4096, which every
+   * WebGPU and nearly every WebGL2 device supports); lower it to the device's limit if needed.
+   */
+  constructor(
+    private readonly fontFamily = 'Inter, system-ui, sans-serif',
+    private readonly fontWeight = '500',
+    public maxSize = 4096,
+  ) {
+    this.width = Math.min(this.width, maxSize);
+    this.height = Math.min(this.height, maxSize);
     this.data = new Uint8Array(this.width * this.height);
     const size = this.fontSize + this.buffer * 2;
-    const c = document.createElement('canvas');
-    c.width = size * 2;
-    c.height = size;
-    this.ctx = c.getContext('2d', { willReadFrequently: true })!;
+    this.ctx = scratchContext(size * 2, size);
     this.ctx.font = `${fontWeight} ${this.fontSize}px ${fontFamily}`;
     this.ctx.textBaseline = 'alphabetic';
     this.ctx.fillStyle = '#000';
+  }
+
+  /** Height of every glyph cell (px). */
+  private get cellHeight(): number {
+    return this.fontSize + this.buffer * 2;
   }
 
   get(ch: string): Glyph | undefined {
@@ -83,17 +144,40 @@ export class GlyphAtlas {
 
   /** Ensures every character of `text` is in the atlas. Returns true if the atlas changed. */
   ensure(text: string): boolean {
+    const tick = ++this.tick;
+    // Mark what this text uses first, so adding its missing glyphs never evicts the others.
+    for (const ch of text) {
+      const row = this.glyphRow.get(ch);
+      if (row) row.used = tick;
+    }
     let changed = false;
     for (const ch of text) if (!this.glyphs.has(ch)) changed = this.add(ch) || changed;
     if (changed) this.version++;
     return changed;
   }
 
+  /**
+   * Band of texel rows written since `since` (an earlier `version`), or null when nothing
+   * changed. Covers the whole atlas when it was re-allocated since.
+   */
+  changedRows(since: number): { y: number; height: number } | null {
+    if (since >= this.version) return null;
+    if (since < this.resizedAt) return { y: 0, height: this.height };
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const r of this.rows)
+      if (r.written > since) {
+        y0 = Math.min(y0, r.y);
+        y1 = Math.max(y1, r.y + this.cellHeight);
+      }
+    return y0 < y1 ? { y: y0, height: Math.min(this.height, y1) - y0 } : null;
+  }
+
   private add(ch: string): boolean {
     const { ctx, buffer: b, fontSize } = this;
     const advance = ctx.measureText(ch).width;
-    const w = Math.max(1, Math.ceil(advance)) + b * 2;
-    const h = fontSize + b * 2;
+    const w = Math.min(this.width, Math.max(1, Math.ceil(advance)) + b * 2);
+    const h = this.cellHeight;
     ctx.clearRect(0, 0, w, h);
     ctx.fillText(ch, b, b + fontSize * 0.8);
     const img = ctx.getImageData(0, 0, w, h).data;
@@ -115,15 +199,10 @@ export class GlyphAtlas {
     }
     edt(outer, w, h);
     edt(inner, w, h);
-    // Shelf packing.
-    if (this.shelfX + w > this.width) {
-      this.shelfX = 0;
-      this.shelfY += this.shelfH + 1;
-      this.shelfH = 0;
-    }
-    if (this.shelfY + h > this.height) this.grow();
-    const x0 = this.shelfX;
-    const y0 = this.shelfY;
+    const row = this.rowFor(w);
+    if (!row) return false;
+    const x0 = row.x;
+    const y0 = row.y;
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++) {
         const i = y * w + x;
@@ -131,16 +210,51 @@ export class GlyphAtlas {
         this.data[(y0 + y) * this.width + x0 + x] = Math.max(0, Math.min(255, Math.round(255 - 255 * (d / this.radius + this.cutoff))));
       }
     this.glyphs.set(ch, { x: x0, y: y0, w, h, advance });
-    this.shelfX += w + 1;
-    this.shelfH = Math.max(this.shelfH, h);
+    this.glyphRow.set(ch, row);
+    row.glyphs.push(ch);
+    row.x += w + 1;
+    row.used = this.tick;
+    row.written = this.version + 1;
     return true;
   }
 
+  /** A shelf with room for a glyph `w` wide: the current one, a new one, a grown atlas, or an evicted shelf. */
+  private rowFor(w: number): Row | null {
+    const cur = this.current;
+    if (cur && cur.x + w <= this.width) return cur;
+    const h = this.cellHeight;
+    if (this.nextY + h > this.height) this.grow();
+    let row: Row | undefined;
+    if (this.nextY + h <= this.height) {
+      row = { y: this.nextY, x: 0, glyphs: [], used: this.tick, written: 0 };
+      this.rows.push(row);
+      this.nextY += h + 1;
+    } else {
+      // Full at the largest size: reuse the least recently used shelf.
+      row = this.rows.reduce<Row | undefined>((best, r) => (r !== cur && (!best || r.used < best.used) ? r : best), undefined) ?? cur ?? undefined;
+      if (!row) return null;
+      for (const ch of row.glyphs) {
+        this.glyphs.delete(ch);
+        this.glyphRow.delete(ch);
+      }
+      row.glyphs = [];
+      row.x = 0;
+      this.data.fill(0, row.y * this.width, Math.min(this.height, row.y + h) * this.width);
+      this.evictions++;
+    }
+    this.current = row;
+    return row;
+  }
+
   private grow(): void {
-    const next = new Uint8Array(this.width * this.height * 2);
-    next.set(this.data);
-    this.data = next;
-    this.height *= 2;
+    const next = Math.min(this.maxSize, this.height * 2);
+    if (next <= this.height) return;
+    const data = new Uint8Array(this.width * next);
+    data.set(this.data);
+    this.data = data;
+    this.height = next;
+    this.sizeVersion++;
+    this.resizedAt = this.version + 1;
   }
 
   /**
@@ -154,7 +268,9 @@ export class GlyphAtlas {
     let pen = align === 'center' ? -total / 2 : align === 'right' ? -total : 0;
     const out: { glyph: Glyph; x: number; y: number; w: number; h: number }[] = [];
     for (const ch of text) {
-      const g = this.glyphs.get(ch)!;
+      // Missing only when one string holds more distinct glyphs than the atlas can.
+      const g = this.glyphs.get(ch);
+      if (!g) continue;
       out.push({ glyph: g, x: pen - this.buffer * k, y: -(this.fontSize * 0.5 + this.buffer) * k, w: g.w * k, h: g.h * k });
       pen += g.advance * k;
     }

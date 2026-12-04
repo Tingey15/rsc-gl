@@ -2,6 +2,7 @@ import type { GpuBuffer, GpuDevice, GpuPipeline, GpuTexture, GpuUniforms, Pipeli
 import { UNIFORMS_TOKEN } from '@rsc-gl/gpu';
 import { COMMON_UNIFORMS, GLSL_LIB, InstanceMark, WGSL_LIB, packColor, type FrameState, type GlyphAtlas, type MarkItem } from '@rsc-gl/core';
 import type { Mat4 } from './math';
+import { PickIds } from './pick-ids';
 
 /** Per-frame 3D state shared by every 3D mark. */
 export interface Frame3D extends FrameState {
@@ -22,6 +23,18 @@ const UNIFORMS_3D: UniformField[] = [
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const lerpC = (a: number[], b: number[], t: number): [number, number, number, number] => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)];
 
+/** Fragment helpers that write a pick id (see `PickIds`) as RGB8. Ids stay below 2^24, so float math is exact. */
+export const PICK_GLSL = /* glsl */ `
+vec4 pickColor(float id) {
+  return vec4(mod(id, 256.0) / 255.0, mod(floor(id / 256.0), 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+}
+`;
+export const PICK_WGSL = /* wgsl */ `
+fn pickColor(id: f32) -> vec4f {
+  return vec4f((id % 256.0) / 255.0, (floor(id / 256.0) % 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+}
+`;
+
 /* ============================================================== boxes (Bar3D) */
 
 export interface BoxAttrs {
@@ -35,7 +48,7 @@ export interface BoxAttrs {
   color: [number, number, number, number];
 }
 
-const BOX_STRIDE = 17;
+const BOX_STRIDE = 18;
 
 function cubeGeometry(): Float32Array {
   // Unit cube spanning x,z in [-0.5, 0.5], y in [0, 1]; position + normal per vertex.
@@ -65,10 +78,11 @@ layout(location = 6) in vec4 a_colorFrom;
 layout(location = 7) in vec4 a_colorTo;
 layout(location = 8) in vec2 a_key;
 layout(location = 9) in float a_delay;
+layout(location = 10) in float a_pick;
 out vec3 v_normal;
 out vec4 v_color;
 out float v_top;
-flat out vec2 v_key;
+flat out float v_pick;
 void main() {
   float t = localT(a_delay);
   vec3 A = mix(a_fromA, a_toA, t); // x, z, y0
@@ -81,22 +95,22 @@ void main() {
   v_color.rgb += m * 0.12;
   v_normal = a_normal;
   v_top = a_pos.y;
-  v_key = a_key;
+  v_pick = a_pick;
   gl_Position = u.viewProj * vec4(world, 1.0);
 }
 `;
 
 const BOX_GLSL_FS = /* glsl */ `
 ${UNIFORMS_TOKEN}
+${PICK_GLSL}
 in vec3 v_normal;
 in vec4 v_color;
 in float v_top;
-flat in vec2 v_key;
+flat in float v_pick;
 out vec4 outColor;
 void main() {
   if (u.anim.w > 0.5) {
-    float id = v_key.x * 65536.0 + v_key.y + 1.0;
-    outColor = vec4(mod(id, 256.0) / 255.0, mod(floor(id / 256.0), 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+    outColor = pickColor(v_pick);
     return;
   }
   vec3 L = normalize(u.light.xyz);
@@ -111,12 +125,13 @@ void main() {
 const BOX_WGSL = /* wgsl */ `
 ${UNIFORMS_TOKEN}
 ${WGSL_LIB}
+${PICK_WGSL}
 struct VsOut {
   @builtin(position) position: vec4f,
   @location(0) normal: vec3f,
   @location(1) color: vec4f,
   @location(2) top: f32,
-  @location(3) @interpolate(flat) key: vec2f,
+  @location(3) @interpolate(flat) pick: f32,
 };
 @vertex
 fn vs_main(
@@ -130,6 +145,7 @@ fn vs_main(
   @location(7) colorTo: vec4f,
   @location(8) key: vec2f,
   @location(9) delay: f32,
+  @location(10) pick: f32,
 ) -> VsOut {
   var o: VsOut;
   let t = localT(delay);
@@ -142,7 +158,7 @@ fn vs_main(
   o.color = vec4f(mix(u.fadeColor.rgb, c.rgb, fade) + vec3f(m * 0.12), c.a);
   o.normal = normal;
   o.top = pos.y;
-  o.key = key;
+  o.pick = pick;
   var p = u.viewProj * vec4f(world, 1.0);
   p.z = (p.z + p.w) * 0.5;
   o.position = p;
@@ -151,8 +167,7 @@ fn vs_main(
 @fragment
 fn fs_main(vin: VsOut) -> @location(0) vec4f {
   if (u.anim.w > 0.5) {
-    let id = vin.key.x * 65536.0 + vin.key.y + 1.0;
-    return vec4f((id % 256.0) / 255.0, (floor(id / 256.0) % 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+    return pickColor(vin.pick);
   }
   let L = normalize(u.light.xyz);
   let diff = max(dot(normalize(vin.normal), L), 0.0);
@@ -165,9 +180,11 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
 
 export class BoxMark extends InstanceMark<BoxAttrs> {
   protected override vertexCount = 36;
+  /** Ids the pick pass writes; the chart shares one table across its marks. */
+  pickIds = new PickIds();
   protected attributes = {
     floatsPerInstance: BOX_STRIDE,
-    write(f: Float32Array, u: Uint32Array, o: number, a: BoxAttrs, b: BoxAttrs, item: MarkItem<BoxAttrs>, delay: number) {
+    write: (f: Float32Array, u: Uint32Array, o: number, a: BoxAttrs, b: BoxAttrs, item: MarkItem<BoxAttrs>, delay: number) => {
       f[o] = a.x;
       f[o + 1] = a.z;
       f[o + 2] = a.y0;
@@ -185,6 +202,7 @@ export class BoxMark extends InstanceMark<BoxAttrs> {
       f[o + 14] = item.seriesIndex;
       f[o + 15] = item.dataIndex;
       f[o + 16] = delay;
+      f[o + 17] = this.pickIds.encode(item.seriesIndex, item.dataIndex);
     },
     lerp: (a: BoxAttrs, b: BoxAttrs, t: number): BoxAttrs => ({
       x: lerp(a.x, b.x, t),
@@ -234,6 +252,7 @@ export class BoxMark extends InstanceMark<BoxAttrs> {
             { name: 'a_colorTo', location: 7, format: 'unorm8x4', offset: 52 },
             { name: 'a_key', location: 8, format: 'float32x2', offset: 56 },
             { name: 'a_delay', location: 9, format: 'float32', offset: 64 },
+            { name: 'a_pick', location: 10, format: 'float32', offset: 68 },
           ],
         },
       ],
@@ -259,7 +278,7 @@ export interface SpriteAttrs {
   color: [number, number, number, number];
 }
 
-const SPRITE_STRIDE = 13;
+const SPRITE_STRIDE = 14;
 
 const SPRITE_GLSL_VS = /* glsl */ `
 ${UNIFORMS_TOKEN}
@@ -271,9 +290,10 @@ layout(location = 3) in vec4 a_colorFrom;
 layout(location = 4) in vec4 a_colorTo;
 layout(location = 5) in vec2 a_key;
 layout(location = 6) in float a_delay;
+layout(location = 7) in float a_pick;
 out vec2 v_uv;
 out vec4 v_color;
-flat out vec2 v_key;
+flat out float v_pick;
 void main() {
   float t = localT(a_delay);
   vec4 s = mix(a_from, a_to, t);
@@ -284,7 +304,7 @@ void main() {
   vec2 offset = (a_quad * 2.0 - 1.0) * size / u.resolution * clip.w;
   clip.xy += offset;
   v_uv = a_quad * 2.0 - 1.0;
-  v_key = a_key;
+  v_pick = a_pick;
   float fade = fadeFor(a_key);
   v_color = vec4(mix(u.fadeColor.rgb, c.rgb, fade), c.a);
   gl_Position = clip;
@@ -293,16 +313,16 @@ void main() {
 
 const SPRITE_GLSL_FS = /* glsl */ `
 ${UNIFORMS_TOKEN}
+${PICK_GLSL}
 in vec2 v_uv;
 in vec4 v_color;
-flat in vec2 v_key;
+flat in float v_pick;
 out vec4 outColor;
 void main() {
   float r2 = dot(v_uv, v_uv);
   if (r2 > 1.0) discard;
   if (u.anim.w > 0.5) {
-    float id = v_key.x * 65536.0 + v_key.y + 1.0;
-    outColor = vec4(mod(id, 256.0) / 255.0, mod(floor(id / 256.0), 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+    outColor = pickColor(v_pick);
     return;
   }
   vec3 n = vec3(v_uv.x, -v_uv.y, sqrt(1.0 - r2));
@@ -319,11 +339,12 @@ void main() {
 const SPRITE_WGSL = /* wgsl */ `
 ${UNIFORMS_TOKEN}
 ${WGSL_LIB}
+${PICK_WGSL}
 struct VsOut {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
   @location(1) color: vec4f,
-  @location(2) @interpolate(flat) key: vec2f,
+  @location(2) @interpolate(flat) pick: f32,
 };
 @vertex
 fn vs_main(
@@ -334,6 +355,7 @@ fn vs_main(
   @location(4) colorTo: vec4f,
   @location(5) key: vec2f,
   @location(6) delay: f32,
+  @location(7) pick: f32,
 ) -> VsOut {
   var o: VsOut;
   let t = localT(delay);
@@ -346,7 +368,7 @@ fn vs_main(
   clip = vec4f(clip.xy + offset, clip.z, clip.w);
   clip.z = (clip.z + clip.w) * 0.5;
   o.uv = quad * 2.0 - 1.0;
-  o.key = key;
+  o.pick = pick;
   let fade = fadeFor(key);
   o.color = vec4f(mix(u.fadeColor.rgb, c.rgb, fade), c.a);
   o.position = clip;
@@ -357,8 +379,7 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
   let r2 = dot(vin.uv, vin.uv);
   if (r2 > 1.0) { discard; }
   if (u.anim.w > 0.5) {
-    let id = vin.key.x * 65536.0 + vin.key.y + 1.0;
-    return vec4f((id % 256.0) / 255.0, (floor(id / 256.0) % 256.0) / 255.0, floor(id / 65536.0) / 255.0, 1.0);
+    return pickColor(vin.pick);
   }
   let n = vec3f(vin.uv.x, -vin.uv.y, sqrt(1.0 - r2));
   let L = normalize(vec3f(-0.4, 0.6, 0.7));
@@ -372,9 +393,11 @@ fn fs_main(vin: VsOut) -> @location(0) vec4f {
 `;
 
 export class SpriteMark extends InstanceMark<SpriteAttrs> {
+  /** Ids the pick pass writes; the chart shares one table across its marks. */
+  pickIds = new PickIds();
   protected attributes = {
     floatsPerInstance: SPRITE_STRIDE,
-    write(f: Float32Array, u: Uint32Array, o: number, a: SpriteAttrs, b: SpriteAttrs, item: MarkItem<SpriteAttrs>, delay: number) {
+    write: (f: Float32Array, u: Uint32Array, o: number, a: SpriteAttrs, b: SpriteAttrs, item: MarkItem<SpriteAttrs>, delay: number) => {
       f[o] = a.x;
       f[o + 1] = a.y;
       f[o + 2] = a.z;
@@ -388,6 +411,7 @@ export class SpriteMark extends InstanceMark<SpriteAttrs> {
       f[o + 10] = item.seriesIndex;
       f[o + 11] = item.dataIndex;
       f[o + 12] = delay;
+      f[o + 13] = this.pickIds.encode(item.seriesIndex, item.dataIndex);
     },
     lerp: (a: SpriteAttrs, b: SpriteAttrs, t: number): SpriteAttrs => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t), size: lerp(a.size, b.size, t), color: lerpC(a.color, b.color, t) }),
     faded: (v: SpriteAttrs): SpriteAttrs => ({ ...v, size: 0 }),
@@ -413,6 +437,7 @@ export class SpriteMark extends InstanceMark<SpriteAttrs> {
             { name: 'a_colorTo', location: 4, format: 'unorm8x4', offset: 36 },
             { name: 'a_key', location: 5, format: 'float32x2', offset: 40 },
             { name: 'a_delay', location: 6, format: 'float32', offset: 48 },
+            { name: 'a_pick', location: 7, format: 'float32', offset: 52 },
           ],
         },
       ],
@@ -878,25 +903,72 @@ export class TextMark3D {
   private quad: GpuBuffer | null = null;
   private instances: GpuBuffer | null = null;
   private texture: GpuTexture | null = null;
-  private textureVersion = -1;
+  /** Atlas `version` the texture holds. */
+  private uploadedVersion = -1;
+  /** Atlas `sizeVersion` the texture was created at. */
+  private textureSizeVersion = -1;
+  /** Atlas `evictions` when the labels were laid out: glyph rects are stale once it changes. */
+  private layoutEvictions = 0;
+  private labels: Label3D[] = [];
   private count = 0;
   private data = new Float32Array(0);
   private dirty = false;
   color: [number, number, number, number] = [0.4, 0.4, 0.45, 1];
 
-  constructor(private device: GpuDevice, private readonly atlas: GlyphAtlas) {}
+  constructor(
+    private device: GpuDevice,
+    private readonly atlas: GlyphAtlas,
+  ) {
+    this.clampAtlas();
+  }
+
+  /** The atlas never grows past what the device can hold in one texture. */
+  private clampAtlas(): void {
+    const max = this.device.limits?.maxTextureSize;
+    if (max && max > 0 && this.atlas.maxSize > max) this.atlas.maxSize = max;
+  }
 
   set(labels: Label3D[]): void {
-    const rows: number[] = [];
-    for (const l of labels) {
-      const size = l.size ?? 11;
-      for (const q of this.atlas.layout(l.text, size, l.align ?? 'center')) {
-        rows.push(l.pos[0], l.pos[1], l.pos[2], q.x + (l.dx ?? 0), q.y + (l.dy ?? 0), q.w, q.h, q.glyph.x, q.glyph.y, q.glyph.w, q.glyph.h);
+    this.labels = labels;
+    // Laying a label out can evict glyphs an earlier label of the same set uses: lay out again (once).
+    for (let pass = 0; pass < 2; pass++) {
+      const before = this.atlas.evictions ?? 0;
+      const rows: number[] = [];
+      for (const l of labels) {
+        const size = l.size ?? 11;
+        for (const q of this.atlas.layout(l.text, size, l.align ?? 'center')) {
+          rows.push(l.pos[0], l.pos[1], l.pos[2], q.x + (l.dx ?? 0), q.y + (l.dy ?? 0), q.w, q.h, q.glyph.x, q.glyph.y, q.glyph.w, q.glyph.h);
+        }
       }
+      this.data = new Float32Array(rows);
+      this.count = rows.length / 11;
+      this.layoutEvictions = this.atlas.evictions ?? 0;
+      if (this.layoutEvictions === before) break;
     }
-    this.data = new Float32Array(rows);
-    this.count = rows.length / 11;
     this.dirty = true;
+  }
+
+  /**
+   * Brings the texture up to date with the atlas: re-created only when the atlas was re-allocated
+   * (`sizeVersion`), otherwise just the rows written since the last upload (`changedRows`).
+   */
+  private upload(): void {
+    const a = this.atlas;
+    const { width, height } = a;
+    const sizeVersion = a.sizeVersion ?? 0;
+    const t = this.texture;
+    if (!t || t.width !== width || t.height !== height || sizeVersion !== this.textureSizeVersion) {
+      t?.destroy();
+      this.texture = this.device.createTexture({ width, height, format: 'r8unorm', data: a.data });
+      this.textureSizeVersion = sizeVersion;
+      this.uploadedVersion = a.version;
+      return;
+    }
+    if (this.uploadedVersion === a.version) return;
+    const band = typeof a.changedRows === 'function' ? a.changedRows(this.uploadedVersion) : undefined;
+    if (band && t.writeRegion) t.writeRegion(a.data.subarray(band.y * width, (band.y + band.height) * width), 0, band.y, width, band.height);
+    else if (band !== null) t.write(a.data, width, height);
+    this.uploadedVersion = a.version;
   }
 
   draw(pass: RenderPass, frame: Frame3D): void {
@@ -928,11 +1000,9 @@ export class TextMark3D {
       this.instances = this.device.createBuffer({ usage: 'vertex', byteLength: 1024 });
       this.dirty = true;
     }
-    if (this.textureVersion !== this.atlas.version || !this.texture) {
-      this.texture?.destroy();
-      this.texture = this.device.createTexture({ width: this.atlas.width, height: this.atlas.height, format: 'r8unorm', data: this.atlas.data });
-      this.textureVersion = this.atlas.version;
-    }
+    // Another mark sharing the atlas evicted glyphs: this mark's glyph rects may point at other glyphs now.
+    if ((this.atlas.evictions ?? 0) !== this.layoutEvictions) this.set(this.labels);
+    this.upload();
     if (this.dirty) {
       this.instances!.write(this.data);
       this.dirty = false;
@@ -942,13 +1012,15 @@ export class TextMark3D {
     u.set('resolution', [frame.width, frame.height]);
     u.set('atlasSize', [this.atlas.width, this.atlas.height]);
     u.set('color', this.color);
-    pass.draw({ pipeline: this.pipeline, uniforms: u, vertexBuffers: { quad: this.quad!, instance: this.instances! }, textures: { u_atlas: this.texture }, vertexCount: 4, instanceCount: this.count });
+    pass.draw({ pipeline: this.pipeline, uniforms: u, vertexBuffers: { quad: this.quad!, instance: this.instances! }, textures: { u_atlas: this.texture! }, vertexCount: 4, instanceCount: this.count });
   }
 
   setDevice(device: GpuDevice): void {
     this.destroy();
     this.device = device;
-    this.textureVersion = -1;
+    this.clampAtlas();
+    this.uploadedVersion = -1;
+    this.textureSizeVersion = -1;
     this.dirty = true;
   }
 

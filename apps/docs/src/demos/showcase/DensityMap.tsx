@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RenderEngine, getInterpolator } from '@rsc-gl/core';
+import { RenderEngine, binPoints2D, createBinningWorker, getInterpolator, type BinGrid2D, type BinningWorker } from '@rsc-gl/core';
 import type { GpuDevice } from '@rsc-gl/gpu';
 import { ScatterChart, type ChartHandle } from '@rsc-gl/react';
 import { bigPositions } from '../data';
 import { useDemoScheme } from '../util';
-import { binOnGpu, createBinWorker, type BinGrid } from './binning';
 import { Note, Readouts, Rolling, Toolbar, int, isPhone, ms, useFrameStats, useInView } from './shared';
 
 const LEVELS = 8;
@@ -14,7 +13,7 @@ type View = { cx: number; cy: number; k: number };
 
 interface Frame {
   levels: Float32Array[];
-  grid: BinGrid;
+  grid: BinGrid2D;
   cells: number;
 }
 
@@ -35,7 +34,7 @@ export default function DensityMap() {
   const [rate, setRate] = useState<number | null>(null);
   const [flying, setFlying] = useState(false);
   const device = useRef<GpuDevice | null>(null);
-  const worker = useRef<ReturnType<typeof createBinWorker> | null>(null);
+  const worker = useRef<BinningWorker | null>(null);
   const view = useRef<View | null>(null);
   const full = useRef<View | null>(null);
   const busy = useRef(false);
@@ -53,7 +52,7 @@ export default function DensityMap() {
 
   useEffect(() => {
     if (!positions) return;
-    worker.current = createBinWorker(positions);
+    worker.current = createBinningWorker({ positions });
     return () => worker.current?.terminate();
   }, [positions]);
 
@@ -86,7 +85,7 @@ export default function DensityMap() {
     setMode((m) => m ?? (d?.compute ? 'gpu' : 'worker'));
   };
 
-  const gridFor = (v: View, p: Plot): BinGrid => {
+  const gridFor = (v: View, p: Plot): BinGrid2D => {
     const nx = Math.max(1, Math.floor(p.width / cellPx));
     const ny = Math.max(1, Math.floor(p.height / cellPx));
     const x0 = v.cx - (v.k * p.width) / 2;
@@ -105,8 +104,10 @@ export default function DensityMap() {
     const g = gridFor(view.current, plot);
     const t0 = performance.now();
     try {
-      const bins = mode === 'gpu' && device.current?.compute ? await binOnGpu(device.current, positions, g) : await worker.current?.bin(g);
-      if (!bins) return;
+      // The library bins on the GPU (WebGPU compute) or in a worker; both give the same counts.
+      const res = mode === 'gpu' && device.current?.compute ? await binPoints2D(device.current, { positions }, g, { mode: 'gpu' }) : await worker.current?.bin(g);
+      if (!res) return;
+      const bins = res.counts;
       binTimes.current.push(performance.now() - t0);
       binsDone.current++;
       setFrame(toLevels(bins, g));
@@ -340,7 +341,7 @@ export default function DensityMap() {
 }
 
 /** Splits non-empty cells into equal-count color classes (quantiles) as interleaved cell-center positions. */
-function toLevels(bins: Uint32Array, g: BinGrid): Frame {
+function toLevels(bins: Uint32Array, g: BinGrid2D): Frame {
   const nonEmpty = bins.filter((c) => c > 0).sort();
   const breaks = Array.from({ length: LEVELS - 1 }, (_, i) => nonEmpty[Math.floor(((i + 1) * nonEmpty.length) / LEVELS)] ?? Infinity);
   const level = (c: number) => {

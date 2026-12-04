@@ -31,7 +31,24 @@ export interface CommonChartProps {
   xAxis?: AxisOptions[];
   yAxis?: AxisOptions[];
   colors?: PaletteInput;
-  colorScheme?: 'light' | 'dark';
+  /** 'auto' follows the system setting (prefers-color-scheme) and switches live. */
+  colorScheme?: 'light' | 'dark' | 'auto';
+  /** Pattern fills for filled series: 'auto' gives each series (or slice) the next pattern with its color, or a list of pattern names. */
+  patterns?: ChartOptions['patterns'];
+  /** Replaces built-in UI text (loading, empty state, toolbar, announcements...): any subset of the catalog. */
+  messages?: ChartOptions['messages'];
+  /** Links this chart with every chart that has the same id (hover, zoom, brush). Inside a `<ChartGroup>` the group's id is used. */
+  syncId?: string;
+  /** Follow and share zoom windows with linked charts. Default true. */
+  syncZoom?: boolean;
+  /** Follow and share hover with linked charts. Default true. */
+  syncHover?: boolean;
+  /** Share brush selections with linked charts. Default true. */
+  syncSelection?: boolean;
+  /** Wait with the entrance animation until the chart scrolls into view. Default true. */
+  animateWhenVisible?: boolean;
+  /** Nonce for the chart's style elements, for a Content Security Policy without 'unsafe-inline' in style-src. */
+  nonce?: string;
   margin?: ChartOptions['margin'];
   grid?: ChartOptions['grid'];
   title?: ChartOptions['title'];
@@ -103,6 +120,14 @@ export function commonOptions(p: CommonChartProps, defaults: { legend: boolean }
     yAxis: p.yAxis,
     colors: p.colors,
     colorScheme: p.colorScheme,
+    messages: p.messages,
+    patterns: p.patterns,
+    syncId: p.syncId,
+    syncZoom: p.syncZoom,
+    syncHover: p.syncHover,
+    syncSelection: p.syncSelection,
+    animateWhenVisible: p.animateWhenVisible,
+    nonce: p.nonce,
     margin: p.margin,
     grid: p.grid,
     title: p.title,
