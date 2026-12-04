@@ -103,7 +103,7 @@ removed when a package is packed.
 
 ## Known limits
 
-- WebGPU is not tested in CI: headless Chromium has no WebGPU adapter, so browser tests cover WebGL2 and the D3
+- WebGPU is not covered by the browser tests: headless Chromium has no WebGPU adapter, so browser tests cover WebGL2 and the D3
   renderers, and WebGPU-only paths (compute decimation and binning) are covered by unit tests against fake devices.
 - Performance numbers in PERF.md were measured headless on a software rasterizer; they bound main-thread work, not
   frame presentation on real GPUs.

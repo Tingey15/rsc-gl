@@ -3,8 +3,8 @@ import { collectProblems } from './helpers';
 
 // Visual regression baselines (run with `npm run test:visual`, refresh with `npm run test:visual:update`).
 // Runs in the `visual` project of playwright.config.ts: 1280x900 viewport, device scale factor 1, light theme,
-// reduced motion. Snapshots are stored per platform next to this file; CI (Linux) needs Linux baselines,
-// which have to be generated on Linux (see the `visual` job in .github/workflows/ci.yml).
+// reduced motion. Snapshots are stored per platform next to this file; another operating system needs its own
+// baselines, generated there with `npm run test:visual:update`.
 //
 // Everything rendered here is deterministic: the self-test cases use fixed data with skipAnimation, the docs
 // demos use the seeded generator from demos/data.ts, and the dashboard dates count from a fixed day.

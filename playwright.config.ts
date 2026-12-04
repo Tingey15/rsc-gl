@@ -4,14 +4,13 @@ import { defineConfig, devices } from '@playwright/test';
 const chromiumArgs = ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'];
 
 // Browser tests drive the docs site: the rendering self-test on every renderer and a sweep of every page.
-// Locally they reuse a running `npm run dev` (port 5199); in CI they start it.
+// They reuse a running `npm run dev` (port 5199), or start it.
 //
 // Two projects:
 // - `chromium`: functional browser tests (`npm run test:e2e`).
 // - `visual`: screenshot comparisons in e2e/visual.spec.ts (`npm run test:visual`). Baselines are stored per
 //   platform (`*-visual-win32.png`, `*-visual-linux.png`, ...) because fonts and the software rasterizer differ
-//   between operating systems. Linux baselines for CI must be generated on Linux (in CI or a Linux container):
-//   see the `visual` job in .github/workflows/ci.yml.
+//   between operating systems; generate each platform's baselines on that platform.
 export default defineConfig({
   testDir: 'e2e',
   timeout: 120_000,

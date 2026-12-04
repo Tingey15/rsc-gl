@@ -152,6 +152,17 @@ export function App() {
   const [query, setQuery] = useState('');
   // Phone layout: the sidebar is a drawer opened from the menu button.
   const [menuOpen, setMenuOpen] = useState(false);
+  // The sticky header (status banner + top bar) wraps on narrow screens; publish its height for the layout.
+  const headerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty('--header-h', `${el.offsetHeight}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   useEffect(() => setMenuOpen(false), [path]);
   useEffect(() => {
     if (!menuOpen) return;
@@ -209,47 +220,55 @@ export function App() {
   return (
     <SiteContext.Provider value={site}>
       <ChartsEngineProvider backends={SITE_BACKENDS} prefer={backend === 'auto' ? undefined : backend}>
-        <header className="topbar">
-          <button
-            className="icon-btn menu-btn"
-            onClick={() => setMenuOpen((o) => !o)}
-            aria-expanded={menuOpen}
-            aria-controls="docs-nav"
-            aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
-          >
-            <span className="menu-icon" data-open={menuOpen} aria-hidden>
-              <span />
-              <span />
-              <span />
+        <div className="site-header" ref={headerRef}>
+          <div className="status-banner" role="note" aria-label="Project status">
+            <span>
+              <strong>This project is no longer actively maintained.</strong> The code and documentation remain available for
+              reference, but no further updates are planned.
             </span>
-          </button>
-          <a className="brand" href={withBase('/')}>
-            <span className="brand-logo" aria-hidden />
-            RSC-GL Charts
-          </a>
-          <span className="version">v0.1 · preview</span>
-          <span className="topbar-spacer" />
-          <input className="search" placeholder="Search docs…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search documentation" />
-          <span className="pill" data-ok={!!activeBackend} title="Renderer in use">
-            {activeBackend ? (BACKEND_LABELS[activeBackend as SiteBackend] ?? activeBackend.toUpperCase()) : isD3(backend) ? 'D3…' : 'GPU…'}
-          </span>
-          {reducedMotion && (
+          </div>
+          <header className="topbar">
             <button
-              className="pill"
-              data-ok={forceMotion}
-              onClick={() => setForceMotion((f) => !f)}
-              title="Your operating system asks apps to reduce motion, so charts skip their animations. Click to animate anyway."
+              className="icon-btn menu-btn"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-expanded={menuOpen}
+              aria-controls="docs-nav"
+              aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
             >
-              {forceMotion ? 'Animations: on' : 'Reduced motion: animate anyway?'}
+              <span className="menu-icon" data-open={menuOpen} aria-hidden>
+                <span />
+                <span />
+                <span />
+              </span>
             </button>
-          )}
-          <Fps />
-          <BackendSwitch backend={backend} setBackend={setBackend} className="seg topbar-seg" />
-          <BackendSelect backend={backend} setBackend={setBackend} className="backend-select topbar-select" />
-          <button className="icon-btn" onClick={() => setScheme(scheme === 'dark' ? 'light' : 'dark')} aria-label="Toggle dark mode">
-            {scheme === 'dark' ? '☀' : '☾'}
-          </button>
-        </header>
+            <a className="brand" href={withBase('/')}>
+              <span className="brand-logo" aria-hidden />
+              RSC-GL Charts
+            </a>
+            <span className="version">v0.1 · preview</span>
+            <span className="topbar-spacer" />
+            <input className="search" placeholder="Search docs…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search documentation" />
+            <span className="pill" data-ok={!!activeBackend} title="Renderer in use">
+              {activeBackend ? (BACKEND_LABELS[activeBackend as SiteBackend] ?? activeBackend.toUpperCase()) : isD3(backend) ? 'D3…' : 'GPU…'}
+            </span>
+            {reducedMotion && (
+              <button
+                className="pill"
+                data-ok={forceMotion}
+                onClick={() => setForceMotion((f) => !f)}
+                title="Your operating system asks apps to reduce motion, so charts skip their animations. Click to animate anyway."
+              >
+                {forceMotion ? 'Animations: on' : 'Reduced motion: animate anyway?'}
+              </button>
+            )}
+            <Fps />
+            <BackendSwitch backend={backend} setBackend={setBackend} className="seg topbar-seg" />
+            <BackendSelect backend={backend} setBackend={setBackend} className="backend-select topbar-select" />
+            <button className="icon-btn" onClick={() => setScheme(scheme === 'dark' ? 'light' : 'dark')} aria-label="Toggle dark mode">
+              {scheme === 'dark' ? '☀' : '☾'}
+            </button>
+          </header>
+        </div>
         <div className="shell">
           {menuOpen && <div className="nav-backdrop" onClick={() => setMenuOpen(false)} aria-hidden />}
           <nav className="sidebar" id="docs-nav" data-open={menuOpen} aria-label="Documentation">
